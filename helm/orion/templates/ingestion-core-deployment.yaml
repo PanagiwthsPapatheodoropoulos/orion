@@ -1,0 +1,141 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "orion.fullname" . }}-ingestion-core
+  labels:
+    {{- include "orion.labels" . | nindent 4 }}
+    app.kubernetes.io/component: ingestion-core
+spec:
+  {{- if not .Values.ingestionCore.hpa.enabled }}
+  replicas: {{ .Values.ingestionCore.replicaCount }}
+  {{- end }}
+  selector:
+    matchLabels: { app.kubernetes.io/component: ingestion-core }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/component: ingestion-core, app.kubernetes.io/part-of: orion }
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: "/actuator/prometheus"
+        prometheus.io/port: "8080"
+    spec:
+      serviceAccountName: {{ include "orion.fullname" . }}-ingestion
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels: { app.kubernetes.io/component: ingestion-core }
+      securityContext: { runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: ingestion-core
+          image: "{{ .Values.ingestionCore.image.repository }}:{{ .Values.ingestionCore.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.ingestionCore.image.pullPolicy }}
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+          ports: [{ containerPort: 8080, name: http }]
+          env:
+            - name: SPRING_PROFILES_ACTIVE
+              value: "{{ .Values.global.environment }}"
+            - name: SPRING_KAFKA_BOOTSTRAP_SERVERS
+              value: "{{ .Values.externalInfra.kafkaBootstrapServers }}"
+            - name: ORION_KAFKA_CONCURRENCY
+              value: "{{ .Values.ingestionCore.kafkaConcurrency }}"
+            - name: ORION_LATENCY_BUCKETS_MS
+              value: "{{ .Values.ingestionCore.latencyBucketsMs }}"
+            - name: SPRING_DATA_REDIS_SENTINEL_MASTER
+              value: "{{ .Values.externalInfra.redisSentinelMaster }}"
+            - name: SPRING_DATA_REDIS_SENTINEL_NODES
+              value: "{{ .Values.externalInfra.redisSentinelNodes }}"
+            - name: SPRING_DATA_REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: orion-infrastructure-secrets, key: redis-password }
+            - name: SPRING_DATASOURCE_URL
+              value: "{{ .Values.externalInfra.postgresJdbcUrl }}"
+            - name: SPRING_DATASOURCE_USERNAME
+              value: "{{ .Values.externalInfra.postgresUser }}"
+            - name: SPRING_DATASOURCE_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: orion-infrastructure-secrets, key: postgres-password }
+            - name: ORION_JWT_SECRET
+              valueFrom:
+                secretKeyRef: { name: orion-application-secrets, key: jwt-secret }
+            - name: ORION_REMEDIATION_SIGNING_KEY
+              valueFrom:
+                secretKeyRef: { name: orion-application-secrets, key: remediation-signing-key }
+            - name: ORION_INTERNAL_SHARED_SECRET
+              valueFrom:
+                secretKeyRef: { name: orion-application-secrets, key: internal-secret }
+            - name: ORION_ADMIN_PASSWORD_HASH
+              valueFrom:
+                secretKeyRef: { name: orion-admin-secret, key: bcrypt-hash, optional: true }
+            - name: ORION_MONITORED_SERVICES_ALLOWLIST
+              value: {{ keys .Values.remediationHandler.targets | sortAlpha | join "," | quote }}
+            - name: AUTO_REMEDIATION_ENABLED
+              value: {{ .Values.rcaWorker.autoRemediation.enabled | quote }}
+            - name: ORION_SELF_REGISTRATION_ENABLED
+              value: {{ .Values.ingestionCore.selfRegistration | quote }}
+            {{- $origins := list }}
+            {{- range .Values.ingress.hosts }}{{- $origins = append $origins (printf "https://%s" .host) }}{{- end }}
+            {{- $allowed := .Values.ingestionCore.allowedOrigins | default (join "," $origins) }}
+            - name: ORION_CORS_ALLOWED_ORIGINS
+              value: {{ $allowed | quote }}
+            - name: ORION_WS_ALLOWED_ORIGINS
+              value: {{ $allowed | quote }}
+            - name: ORION_RCA_BASE_URL
+              value: "http://{{ include "orion.fullname" . }}-rca-worker:8000"
+            - name: ORION_AUTO_MAX_PER_HOUR
+              value: {{ .Values.rcaWorker.autoRemediation.maxPerHour | default 3 | quote }}
+            - name: ORION_TELEMETRY_STUDIO_ENABLED
+              value: {{ .Values.ingestionCore.telemetryStudio | quote }}
+            - name: ORION_SWAGGER_ENABLED
+              value: {{ .Values.ingestionCore.swagger | quote }}
+            - name: ORION_PROTECTED_SERVICES
+              value: {{ join "," .Values.policy.protectedServices | quote }}
+            - name: LOGGING_STRUCTURED_FORMAT_CONSOLE
+              value: logstash          # JSON logs (Spring Boot built-in) for Loki / ELK / CloudWatch
+            - name: AWS_REGION
+              value: "{{ .Values.externalInfra.awsRegion }}"
+            {{- if .Values.externalInfra.awsEndpointOverride }}
+            - name: AWS_ENDPOINT_OVERRIDE
+              value: "{{ .Values.externalInfra.awsEndpointOverride }}"
+            # an emulator (Floci) accepts any key but the SDK still needs one; real AWS uses IRSA and leaves the override empty
+            - name: AWS_ACCESS_KEY_ID
+              value: {{ .Values.externalInfra.emulatorAccessKey | default "test" | quote }}
+            - name: AWS_SECRET_ACCESS_KEY
+              value: {{ .Values.externalInfra.emulatorSecretKey | default "test" | quote }}
+            {{- end }}
+            {{- if .Values.externalInfra.incidentsTopicArn }}
+            - name: ORION_INCIDENTS_TOPIC_ARN
+              value: "{{ .Values.externalInfra.incidentsTopicArn }}"
+            {{- end }}
+            {{- if .Values.externalInfra.remediationTopicArn }}
+            - name: ORION_REMEDIATION_TOPIC_ARN
+              value: "{{ .Values.externalInfra.remediationTopicArn }}"
+            {{- end }}
+            # Σε πραγματικό AWS ΜΗΝ ορίσεις static AWS_ACCESS_KEY_ID/SECRET: IRSA μέσω ServiceAccount annotation
+            # (eks.amazonaws.com/role-arn). Το DefaultCredentialsProvider (+ sts dependency) το χρησιμοποιεί αυτόματα.
+          resources:
+            {{- toYaml .Values.ingestionCore.resources | nindent 12 }}
+          startupProbe:
+            httpGet: { path: /actuator/health/liveness, port: 8080 }
+            periodSeconds: 5
+            failureThreshold: 60        # up to 5 min for Flyway migrations and JIT warm-up
+          livenessProbe:
+            httpGet: { path: /actuator/health/liveness, port: 8080 }
+            periodSeconds: 10
+            failureThreshold: 3
+          readinessProbe:
+            httpGet: { path: /actuator/health/readiness, port: 8080 }
+            initialDelaySeconds: 15
+            periodSeconds: 5
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "orion.fullname" . }}-ingestion-core
+  labels: {{- include "orion.labels" . | nindent 4 }}
+spec:
+  selector: { app.kubernetes.io/component: ingestion-core }
+  ports: [{ port: 8080, targetPort: 8080, name: http }]

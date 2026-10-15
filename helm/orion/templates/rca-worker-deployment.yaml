@@ -1,0 +1,100 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "orion.fullname" . }}-rca-worker
+  labels:
+    {{- include "orion.labels" . | nindent 4 }}
+    app.kubernetes.io/component: rca-worker
+spec:
+  replicas: {{ .Values.rcaWorker.replicaCount }}
+  selector:
+    matchLabels: { app.kubernetes.io/component: rca-worker }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/component: rca-worker, app.kubernetes.io/part-of: orion }
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: "/metrics"
+        prometheus.io/port: "8000"
+    spec:
+      serviceAccountName: {{ include "orion.fullname" . }}-rca-worker
+      {{- if .Values.remediationHandler.enabled }}
+      volumes:
+        - name: targets
+          configMap: { name: {{ include "orion.fullname" . }}-remediation-targets }
+      {{- end }}
+      securityContext: { runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: rca-worker
+          image: "{{ .Values.rcaWorker.image.repository }}:{{ .Values.rcaWorker.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.rcaWorker.image.pullPolicy }}
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+          ports: [{ containerPort: 8000, name: http }]
+          {{- if .Values.remediationHandler.enabled }}
+          volumeMounts:
+            - { name: targets, mountPath: /etc/orion, readOnly: true }
+          {{- end }}
+          env:
+            - name: REDIS_HOST
+              value: "{{ .Values.externalInfra.redisHost }}"
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: orion-infrastructure-secrets, key: redis-password }
+            - name: INGESTION_CORE_BASE
+              value: "http://{{ include "orion.fullname" . }}-ingestion-core:8080"
+            - name: ORION_INTERNAL_SHARED_SECRET
+              valueFrom:
+                secretKeyRef: { name: orion-application-secrets, key: internal-secret }
+            - name: AWS_REGION
+              value: "{{ .Values.externalInfra.awsRegion }}"
+            {{- if .Values.externalInfra.awsEndpointOverride }}
+            - name: AWS_ENDPOINT_OVERRIDE
+              value: "{{ .Values.externalInfra.awsEndpointOverride }}"
+            # an emulator (Floci) accepts any key but the SDK still needs one; real AWS uses IRSA and leaves the override empty
+            - name: AWS_ACCESS_KEY_ID
+              value: {{ .Values.externalInfra.emulatorAccessKey | default "test" | quote }}
+            - name: AWS_SECRET_ACCESS_KEY
+              value: {{ .Values.externalInfra.emulatorSecretKey | default "test" | quote }}
+            {{- end }}
+            {{- if .Values.externalInfra.remediationTopicArn }}
+            - name: REMEDIATION_TOPIC_ARN
+              value: "{{ .Values.externalInfra.remediationTopicArn }}"
+            {{- end }}
+            - name: SQS_QUEUE_NAME
+              value: "incident-analysis-queue"
+            - name: DYNAMODB_TABLE
+              value: "ActiveIncidents"
+            - name: S3_BUCKET
+              value: "telemetry-lakehouse"
+            - name: REMEDIATION_TOPIC_NAME
+              value: "orion-remediation-actions"
+            - name: AUTO_REMEDIATION_ENABLED
+              value: {{ .Values.rcaWorker.autoRemediation.enabled | quote }}
+            - name: AUTO_REMEDIATION_MIN_CONFIDENCE
+              value: {{ .Values.rcaWorker.autoRemediation.minConfidence | quote }}
+            - name: AUTO_REMEDIATION_COOLDOWN_SECONDS
+              value: {{ .Values.rcaWorker.autoRemediation.cooldownSeconds | quote }}
+            - name: REMEDIATION_GATE_URL
+              value: "http://{{ include "orion.fullname" . }}-ingestion-core:8080"
+            - name: ORION_RUNTIME
+              value: "kubernetes"
+            - name: REMEDIATION_TARGETS_CONFIG
+              value: /etc/orion/remediation-targets.json
+          resources:
+            {{- toYaml .Values.rcaWorker.resources | nindent 12 }}
+          livenessProbe:
+            httpGet: { path: /health, port: 8000 }
+            initialDelaySeconds: 20
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: { path: /ready, port: 8000 }
+            periodSeconds: 10
+            failureThreshold: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "orion.fullname" . }}-rca-worker
+spec:
+  selector: { app.kubernetes.io/component: rca-worker }
+  ports: [{ port: 8000, targetPort: 8000, name: http }]

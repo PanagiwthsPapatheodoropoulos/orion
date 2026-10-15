@@ -1,0 +1,22 @@
+apiVersion: chaos-mesh.org/v1alpha1
+kind: Schedule
+metadata:
+  name: orion-redis-network-delay
+  namespace: orion-chaos
+spec:
+  schedule: "*/10 * * * *"
+  type: NetworkChaos
+  historyLimit: 5
+  networkChaos:
+    action: delay
+    mode: all
+    selector:
+      namespaces: [orion]
+      labelSelectors: { app.kubernetes.io/component: rca-worker }
+    target:
+      selector:
+        namespaces: [orion]
+        labelSelectors: { app.kubernetes.io/name: redis }
+      mode: all
+    delay: { latency: "150ms", jitter: "20ms" }
+    duration: "5m"

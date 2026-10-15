@@ -1,0 +1,30 @@
+export const HELP = {
+  errorRate: 'Share of failed requests (spans marked ERROR or HTTP 5xx) inside the sliding window. An anomaly fires when it goes above this value.',
+  p99: '99th percentile latency: 99% of requests are faster than this. An anomaly fires when the measured p99 goes above it. It is measured in latency buckets, so use a bucket boundary for exact alerts.',
+  window: 'Length of the sliding window (seconds) used to compute error rate and p99. Longer is smoother but reacts slower. Max is (buckets - 1) x 60 s.',
+  defaultRow: 'Baseline applied to every service that has no override of its own.',
+  policy: 'Auto-approved actions run without a human (only when autonomous mode is on). "Needs approval" actions wait for an operator click. Blocked actions are always refused.',
+  autoApproved: 'Run automatically, without a human, when autonomous remediation is ON.',
+  needsApproval: 'Proposed by ORION but only executed after an operator or admin approves them.',
+  blocked: 'Forbidden by safety policy. They can never run, even in autonomous mode.',
+  protectedServices: 'Services that always require a human, even for auto-approved actions.',
+  autonomous: 'ON = self-healing: auto-approved actions run immediately. OFF = supervised: every action waits for manual approval.',
+  maxMemory: 'Safety ceiling. ORION never raises a container memory limit above this value automatically.',
+  maxIncrease: 'Largest memory increase (in %) applied in one OOM remediation step, e.g. 20 turns 512 MB into 614 MB.',
+  maxAuto: 'Flapping protection: max auto-approved remediations per clock hour. Beyond it a human must approve. 0 = unlimited.',
+  minSeverity: 'Lowest finding severity that sends a webhook (Slack/Teams/Discord). The per-minute cap is in "Detection tuning".',
+  webhook: 'Incoming-webhook URL. It is never shown again after saving (it usually contains a secret).',
+};
+
+export const RUNTIME_HELP: Record<string, string> = {
+  node: 'Node.js project detected via package.json',
+  java: 'Java / Spring Boot project detected via pom.xml or build.gradle',
+  web: 'Frontend / Web application detected (HTML/Vite/React)',
+  compose: 'Docker Compose file detected; overlay can be generated automatically',
+  python: 'Python project detected via requirements.txt / pyproject.toml',
+  go: 'Go project detected via go.mod (needs the OpenTelemetry SDK)',
+  dotnet: '.NET project detected via a .csproj file',
+  rust: 'Rust project detected via Cargo.toml (needs the OpenTelemetry SDK)',
+  ruby: 'Ruby project detected via Gemfile (needs the OpenTelemetry SDK)',
+  php: 'PHP project detected via composer.json (needs the OpenTelemetry SDK)',
+};

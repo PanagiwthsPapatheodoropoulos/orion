@@ -1,0 +1,75 @@
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+        cors:
+          allowed_origins:
+            - "http://localhost:*"
+            - "http://127.0.0.1:*"
+            - "https://localhost:*"
+          allowed_headers: ["*"]
+          max_age: 7200
+
+processors:
+  memory_limiter:            # must be first: refuse data when overloaded instead of dying
+    check_interval: 1s
+    limit_percentage: 75
+    spike_limit_percentage: 20
+  batch:
+    timeout: 1s
+    send_batch_size: 256
+    send_batch_max_size: 512
+  # JVMs of the IDE / Maven / Gradle have no service name: they are not applications
+  filter/drop_unknown:
+    error_mode: ignore
+    traces:
+      span:
+        - 'IsMatch(resource.attributes["service.name"], "^unknown_service.*")'
+  # strip query strings, credentials and emails before spans reach Kafka
+  transform/scrub:
+    error_mode: ignore
+    trace_statements:
+      - context: span
+        statements:
+          - replace_pattern(attributes["url.full"], "\\?.*", "?<redacted>")
+          - replace_pattern(attributes["http.url"], "\\?.*", "?<redacted>")
+          - replace_pattern(attributes["http.target"], "\\?.*", "?<redacted>")
+          - delete_key(attributes, "url.query")
+          - delete_key(attributes, "http.request.header.authorization")
+          - delete_key(attributes, "http.request.header.cookie")
+          - truncate_all(attributes, 8192)
+      - context: spanevent
+        statements:
+          - replace_pattern(attributes["exception.message"], "[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+", "<email>")
+
+exporters:
+  kafka:
+    brokers: ["kafka:9092"]
+    protocol_version: 2.0.0
+    topic: "otel.traces"
+    encoding: otlp_json
+    partition_traces_by_id: true
+    producer:
+      max_message_bytes: 1000000   # keep below the broker's message.max.bytes (1 MB default)
+      compression: snappy
+    retry_on_failure:
+      enabled: true
+      initial_interval: 1s
+      max_interval: 10s
+      max_elapsed_time: 60s
+    sending_queue:
+      enabled: true
+      queue_size: 2000
+
+service:
+  telemetry:
+    metrics:
+      address: 0.0.0.0:8888   # scraped by Prometheus: refused / failed spans
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, filter/drop_unknown, transform/scrub, batch]
+      exporters: [kafka]

@@ -1,0 +1,224 @@
+server:
+  port: 8080
+  shutdown: graceful
+  forward-headers-strategy: native
+
+spring:
+  application:
+    name: orion-ingestion-core
+  threads:
+    virtual:
+      enabled: true
+
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/orion_db}
+    username: ${SPRING_DATASOURCE_USERNAME:orion_admin}
+    password: ${SPRING_DATASOURCE_PASSWORD}
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: ${ORION_DB_POOL_SIZE:20}
+      minimum-idle: 5
+      idle-timeout: 300000
+      connection-timeout: 20000
+      max-lifetime: 1200000
+      pool-name: OrionHikariCP
+
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    baseline-on-migrate: true
+
+  data:
+    redis:
+      host: ${SPRING_DATA_REDIS_HOST:localhost}
+      port: ${SPRING_DATA_REDIS_PORT:6379}
+      password: ${SPRING_DATA_REDIS_PASSWORD:}
+      timeout: 2000ms
+
+  kafka:
+    bootstrap-servers: ${SPRING_KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    consumer:
+      group-id: ${ORION_KAFKA_GROUP_ID:orion-ingestion-group}
+      auto-offset-reset: ${ORION_KAFKA_AUTO_OFFSET_RESET:latest}
+      max-poll-records: ${ORION_KAFKA_MAX_POLL_RECORDS:500}
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      properties:
+        fetch.min.bytes: 1048576 # 1MB batch threshold for high-throughput batching
+        fetch.max.wait.ms: 500
+    listener:
+      type: batch
+      concurrency: ${ORION_KAFKA_CONCURRENCY:3}
+      ack-mode: batch
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      show-details: never
+      probes: { enabled: true }
+      group:
+        readiness:
+          include: readinessState,db
+    prometheus:
+      enabled: true
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+    tags:
+      application: ${spring.application.name}
+
+springdoc:
+  api-docs:
+    enabled: ${ORION_SWAGGER_ENABLED:true}
+    path: /v3/api-docs
+  swagger-ui:
+    enabled: ${ORION_SWAGGER_ENABLED:true}
+    path: /swagger-ui.html
+    operations-sorter: method
+    tags-sorter: alpha
+
+resilience4j:
+  circuitbreaker:
+    instances:
+      snsPublisher:
+        sliding-window-size: 10
+        minimum-number-of-calls: 5
+        failure-rate-threshold: 50.0
+        wait-duration-in-open-state: 10s
+        permitted-number-of-calls-in-half-open-state: 3
+        sliding-window-type: COUNT_BASED
+      redisTopology:
+        sliding-window-size: 10
+        minimum-number-of-calls: 5
+        failure-rate-threshold: 50.0
+        wait-duration-in-open-state: 5s
+        permitted-number-of-calls-in-half-open-state: 2
+        sliding-window-type: COUNT_BASED
+  retry:
+    instances:
+      snsPublisher:
+        max-attempts: 3
+        wait-duration: 200ms
+        enable-exponential-backoff: true
+        exponential-backoff-multiplier: 2
+
+orion:
+  aws:
+    endpoint-override: ${AWS_ENDPOINT_OVERRIDE:} # κενό = πραγματικό AWS (IRSA / default credential chain)
+    region: ${AWS_REGION:us-east-1}
+    incidents-topic-name: ${ORION_INCIDENTS_TOPIC_NAME:orion-incidents}
+    incidents-topic-arn: ${ORION_INCIDENTS_TOPIC_ARN:} # σε prod όρισέ το (αποφεύγει sns:CreateTopic permission)
+    remediation-topic-name: ${ORION_REMEDIATION_TOPIC_NAME:orion-remediation-actions}
+    remediation-topic-arn: ${ORION_REMEDIATION_TOPIC_ARN:}
+    incidents-table-name: ${ORION_INCIDENTS_TABLE:ActiveIncidents}
+  api:
+    incidents-max-page-size: ${ORION_INCIDENTS_MAX_PAGE_SIZE:200}
+  auth:
+    self-registration-enabled: ${ORION_SELF_REGISTRATION_ENABLED:false}
+    local-bypass: ${ORION_LOCAL_BYPASS:false}   # only honoured with the dev profile; compose turns it on for local use
+  telemetry-studio:
+    enabled: ${ORION_TELEMETRY_STUDIO_ENABLED:true}
+  kafka:
+    traces-topic: ${ORION_KAFKA_TRACES_TOPIC:otel.traces}
+  jwt:
+    secret: ${ORION_JWT_SECRET:dev-secret-minimum-32-characters-long-change-in-production}
+    access-token-validity-ms: ${ORION_JWT_ACCESS_VALIDITY_MS:900000}
+    refresh-token-validity-ms: ${ORION_JWT_REFRESH_VALIDITY_MS:604800000}
+    refresh-grace-seconds: ${ORION_JWT_REFRESH_GRACE_SECONDS:10}
+    cleanup-cron: ${ORION_JWT_CLEANUP_CRON:0 15 * * * *}
+  internal:
+    shared-secret: ${ORION_INTERNAL_SHARED_SECRET:dev-internal-secret-minimum-32-chars-change-in-prod}
+  cors:
+    allowed-origins: ${ORION_CORS_ALLOWED_ORIGINS:http://localhost:52305,http://localhost:3000,http://localhost:80,https://localhost,http://127.0.0.1:52305}
+  websocket:
+    allowed-origins: ${ORION_WS_ALLOWED_ORIGINS:http://localhost:52305,http://localhost:3000,https://localhost,http://127.0.0.1:52305}
+  cache:
+    topic-arn-ttl-seconds: ${ORION_TOPIC_ARN_TTL_SECONDS:3600}
+  anomaly:
+    cooldown-seconds: ${ORION_ANOMALY_COOLDOWN_SECONDS:300}
+    min-samples: ${ORION_ANOMALY_MIN_SAMPLES:20}
+    evaluation-interval-ms: ${ORION_ANOMALY_EVAL_INTERVAL_MS:10000}
+    max-window-buckets: ${ORION_ANOMALY_MAX_WINDOW_BUCKETS:5}
+    edge-ttl-seconds: ${ORION_TOPOLOGY_EDGE_TTL_SECONDS:900}
+    # Η μεγαλύτερη τιμή πρέπει να είναι >= του μεγαλύτερου p99 threshold. Βάλε τα thresholds σου ως bounds (π.χ. 1500).
+    latency-buckets-ms: ${ORION_LATENCY_BUCKETS_MS:5,10,25,50,100,250,500,1000,1500,2500,5000,10000}
+  thresholds:
+    refresh-ms: ${ORION_THRESHOLDS_REFRESH_MS:5000}
+  login:
+    max-attempts: ${ORION_LOGIN_MAX_ATTEMPTS:5}
+    lockout-window-seconds: ${ORION_LOGIN_LOCKOUT_SECONDS:900}
+  remediation:
+    monitored-services-allowlist: ${ORION_MONITORED_SERVICES_ALLOWLIST:}
+    signing-key: ${ORION_REMEDIATION_SIGNING_KEY:${ORION_JWT_SECRET:dev-secret-minimum-32-characters-long-change-in-production}}
+    action-validity-seconds: ${ORION_REMEDIATION_ACTION_VALIDITY_SECONDS:300}
+    approval-ttl-seconds: ${ORION_APPROVAL_TTL_SECONDS:900}
+    dispatch-timeout-seconds: ${ORION_DISPATCH_TIMEOUT_SECONDS:600}
+    max-auto-per-hour: ${ORION_AUTO_MAX_PER_HOUR:3}   # 0 = unlimited; editable at runtime in Settings
+    policy:
+      enabled: ${AUTO_REMEDIATION_ENABLED:${ORION_AUTO_REMEDIATION_ENABLED:false}}
+      auto-approved-actions: ${ORION_AUTO_APPROVED_ACTIONS:RESTART_CONTAINER,INCREASE_MEMORY_LIMIT}
+      require-approval-actions: ${ORION_REQUIRE_APPROVAL_ACTIONS:SCALE_REPLICAS,FLUSH_CONNECTION_POOL}
+      blocked-actions: ${ORION_BLOCKED_ACTIONS:DELETE_VOLUME}
+      protected-services: ${ORION_PROTECTED_SERVICES:payment-service,billing-service,auth-service}
+      max-memory-limit-mb: ${ORION_MAX_MEMORY_LIMIT_MB:2048}
+      max-memory-increase-percent: ${ORION_MAX_MEMORY_INCREASE_PERCENT:20}
+  oauth2:
+    enabled: ${ORION_OAUTH2_ENABLED:false}
+    worker-client-secret: ${ORION_WORKER_CLIENT_SECRET:}
+  docker:
+    enabled: ${ORION_DOCKER_ENABLED:false}
+    proxy-url: ${ORION_DOCKER_PROXY_URL:http://docker-proxy:2375}
+    hidden-projects: ${ORION_DOCKER_HIDDEN_PROJECTS:orion}
+    admin-proxy-url: ${ORION_DOCKER_ADMIN_PROXY_URL:}
+  version: ${ORION_VERSION:5.2.0}
+  cookies:
+    secure: ${ORION_COOKIES_SECURE:}   # empty = Secure everywhere except the dev profile
+  incidents:
+    auto-resolve-enabled: ${ORION_INCIDENT_AUTO_RESOLVE:true}
+    auto-resolve-quiet-seconds: ${ORION_INCIDENT_QUIET_SECONDS:600}
+    auto-resolve-interval-ms: ${ORION_INCIDENT_AUTO_RESOLVE_INTERVAL_MS:60000}
+  ui:
+    app-name: ${ORION_APP_NAME:ORION Command Center}
+  rca:
+    base-url: ${ORION_RCA_BASE_URL:http://rca-worker:8000}
+    report-timeout-seconds: ${ORION_RCA_REPORT_TIMEOUT_SECONDS:20}
+  audit:
+    retention-days: ${ORION_AUDIT_RETENTION_DAYS:90}
+  findings:
+    enabled: ${ORION_FINDINGS_ENABLED:true}
+    quiet-period-seconds: ${ORION_FINDINGS_QUIET_SECONDS:8}
+    flush-interval-ms: ${ORION_FINDINGS_FLUSH_MS:10000}
+    max-buffered-spans: ${ORION_FINDINGS_MAX_BUFFERED_SPANS:100000}
+    slow-query-ms: ${ORION_FINDINGS_SLOW_QUERY_MS:500}
+    slow-endpoint-ms: ${ORION_FINDINGS_SLOW_ENDPOINT_MS:1000}
+    unbounded-query-ms: ${ORION_FINDINGS_UNBOUNDED_QUERY_MS:150}
+    sequential-min-call-ms: ${ORION_FINDINGS_SEQ_MIN_CALL_MS:20}
+    escalate-high-at: ${ORION_FINDINGS_ESCALATE_HIGH:50}
+    escalate-critical-at: ${ORION_FINDINGS_ESCALATE_CRITICAL:500}
+    retention-days: ${ORION_FINDINGS_RETENTION_DAYS:30}
+  notify:
+    webhook-url: ${ORION_NOTIFY_WEBHOOK_URL:}
+    min-severity: ${ORION_NOTIFY_MIN_SEVERITY:HIGH}
+    ui-url: ${ORION_NOTIFY_UI_URL:}
+  bootstrap:
+    admin:
+      username: ${ORION_ADMIN_USERNAME:admin}
+      password: ${ORION_ADMIN_PASSWORD:}
+      password-hash: ${ORION_ADMIN_PASSWORD_HASH:}
+  fixes:
+    ai-api-key: ${ORION_FIXES_AI_API_KEY:}          # empty = AI patches disabled
+    ai-model: ${ORION_FIXES_AI_MODEL:claude-sonnet-5-5}
+    apply-enabled: ${ORION_FIXES_APPLY_ENABLED:true}

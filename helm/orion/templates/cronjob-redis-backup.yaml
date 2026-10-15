@@ -1,0 +1,40 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "orion.fullname" . }}-redis-backup
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "orion.labels" . | nindent 4 }}
+spec:
+  schedule: "30 * * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 1800
+      template:
+        spec:
+          serviceAccountName: {{ include "orion.fullname" . }}-backup
+          containers:
+            - name: redis-dump-s3
+              image: {{ .Values.backup.awsCliImage | quote }}
+              env:
+                - name: S3_BACKUP_BUCKET
+                  value: {{ .Values.backup.bucket | quote }}
+                - name: AWS_REGION
+                  value: {{ .Values.externalInfra.awsRegion | quote }}
+              command:
+                - sh
+                - -c
+                - |
+                  set -e
+                  TIMESTAMP=$(date +%Y%m%d_%H%M%S)
+                  aws s3 cp /data/dump.rdb "s3://${S3_BACKUP_BUCKET}/redis/dump_${TIMESTAMP}.rdb"
+              volumeMounts:
+                - { name: redis-data, mountPath: /data, readOnly: true }
+          volumes:
+            - name: redis-data
+              persistentVolumeClaim: { claimName: {{ .Values.externalInfra.redisMasterPvc | quote }} }
+          restartPolicy: OnFailure

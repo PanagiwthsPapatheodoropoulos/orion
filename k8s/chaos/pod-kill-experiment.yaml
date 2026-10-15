@@ -1,0 +1,16 @@
+apiVersion: chaos-mesh.org/v1alpha1
+kind: Schedule
+metadata:
+  name: orion-random-pod-kill
+  namespace: orion-chaos
+spec:
+  schedule: "*/3 * * * *"
+  type: PodChaos
+  historyLimit: 5
+  podChaos:
+    action: pod-kill
+    mode: one
+    selector:
+      namespaces: [orion]
+      labelSelectors: { app.kubernetes.io/part-of: orion }
+    duration: "30s"

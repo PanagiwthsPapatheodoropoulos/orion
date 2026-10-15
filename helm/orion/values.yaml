@@ -1,0 +1,148 @@
+global:
+  environment: production
+  storageClass: "gp3"
+
+externalInfra:
+  kafkaBootstrapServers: "orion-kafka-bootstrap.kafka.svc.cluster.local:9092"
+  redisSentinelMaster: "orion-master"
+  redisSentinelNodes: "orion-redis-sentinel.redis.svc.cluster.local:26379"
+  redisHost: "orion-redis-master.redis.svc.cluster.local" # για το rca-worker (χωρίς sentinel awareness)
+  redisMasterPvc: "redis-data-orion-redis-master-0" # μόνο για το redis-backup CronJob
+  postgresHost: "orion-postgres-rw.postgres.svc.cluster.local"
+  postgresUser: "orion_admin"
+  postgresJdbcUrl: "jdbc:postgresql://orion-postgres-rw.postgres.svc.cluster.local:5432/orion_db"
+  postgresDb: "orion_db"
+  awsRegion: "us-east-1"
+  # ΚΕΝΟ σε πραγματικό production (πραγματικό AWS + IRSA). Τιμή ΜΟΝΟ για staging Floci.
+  awsEndpointOverride: ""
+  # Προαιρετικά: ρητά ARNs (αποφεύγουν sns:CreateTopic permission)
+  incidentsTopicArn: ""
+  remediationTopicArn: ""
+
+ingestionCore:
+  replicaCount: 3
+  image:
+    {
+      repository: ghcr.io/orion/ingestion-core,
+      tag: "",
+      pullPolicy: IfNotPresent,
+    }
+  kafkaConcurrency: 3
+  selfRegistration: false
+  allowedOrigins: "" # default: https://<every ingress host>
+  telemetryStudio: false # synthetic traffic generator: keep off in production
+  swagger: false # API docs UI: keep off in production
+  latencyBucketsMs: "5,10,25,50,100,250,500,1000,1500,2500,5000,10000"
+  serviceAccount: { annotations: {} } # IRSA role
+  resources:
+    requests: { cpu: 1000m, memory: 2Gi }
+    limits: { cpu: 2000m, memory: 4Gi }
+  hpa:
+    enabled: true
+    minReplicas: 3
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 75
+  vpa:
+    enabled: false # VPA + HPA στο ίδιο metric (CPU) συγκρούονται
+
+rcaWorker:
+  replicaCount: 2
+  image:
+    { repository: ghcr.io/orion/rca-worker, tag: "", pullPolicy: IfNotPresent }
+  serviceAccount: { annotations: {} } # IRSA role
+  autoRemediation:
+    { enabled: false, minConfidence: "0.8", cooldownSeconds: 900, maxPerHour: 3 }
+  resources:
+    requests: { cpu: 500m, memory: 1Gi }
+    limits: { cpu: 1500m, memory: 2Gi }
+
+remediationHandler:
+  enabled: true
+  replicaCount: 1
+  image:
+    {
+      repository: ghcr.io/orion/remediation-k8s,
+      tag: "",
+      pullPolicy: IfNotPresent,
+    }
+  queueName: remediation-actions-queue
+  serviceAccountAnnotations: {} # π.χ. eks.amazonaws.com/role-arn: arn:aws:iam::...
+  # ΜΟΝΗ πηγή αλήθειας για monitored services: allowlist ingestion-core + registry handler + RBAC ανά namespace
+  targets:
+    checkout-service: { namespace: storefront, label_selector: "app=checkout" }
+    payment-service: { namespace: storefront, label_selector: "app=payment" }
+    orders-api: { namespace: storefront, label_selector: "app=orders-api" }
+  resources:
+    requests: { cpu: 100m, memory: 128Mi }
+    limits: { cpu: 300m, memory: 256Mi }
+
+infraWatcher:
+  enabled: true
+  scanIntervalSeconds: 30
+  logScan: true
+  logWarn: false
+  logExtra: ""        # extra error regex, e.g. 'HTTP/1\.1" 5\d\d'  (use single quotes in YAML)
+  logIgnore: ""       # lines to ignore, e.g. '/wyvrn/|GET /health'
+  clockSkewSeconds: 30
+  logJson:            # custom JSON field names (dotted paths allowed, e.g. error.stack_trace)
+    level: ""
+    msg: ""
+    logger: ""
+    stack: ""
+    maxLines: 2000
+    maxBytes: 200000
+  resources:
+    requests: { cpu: 50m, memory: 96Mi }
+    limits: { cpu: 200m, memory: 192Mi }
+
+# Real protected services for the policy engine (the built-in defaults are only demo names)
+policy:
+  protectedServices: []
+
+ui:
+  replicaCount: 2
+  image: { repository: ghcr.io/orion/ui, tag: "", pullPolicy: IfNotPresent }
+  resources:
+    requests: { cpu: 100m, memory: 128Mi }
+    limits: { cpu: 500m, memory: 256Mi }
+
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+  hosts:
+    - host: orion.internal.domain
+      paths:
+        - { path: /api/internal, pathType: Prefix, service: ui, port: 80 }
+        - { path: /api/remediation/internal, pathType: Prefix, service: ui, port: 80 }
+        - { path: /api, pathType: Prefix, service: ingestion-core, port: 8080 }
+        - { path: /ws, pathType: Prefix, service: ingestion-core, port: 8080 }
+        - { path: /, pathType: Prefix, service: ui, port: 80 }
+  tls:
+    - secretName: orion-tls-certificate
+      hosts: [orion.internal.domain]
+
+# Secrets: σε πραγματικό production useExternalSecrets: true (§8.5)
+secrets:
+  useExternalSecrets: false
+  jwtSecret: ""
+  remediationSigningKey: ""
+  internalSharedSecret: ""
+  redisPassword: ""
+  postgresPassword: ""
+  # bcrypt hash παραγόμενο ΕΚΤΟΣ Helm:  htpasswd -bnBC 10 "" 'password' | tr -d ':\n' | sed 's/^\$2y/\$2a/'
+  adminBcryptHash: ""
+
+backup:
+  bucket: "orion-disaster-recovery-backups"
+  postgresImage: "postgres:16-alpine"
+  awsCliImage: "amazon/aws-cli:latest"   # pin to a tested tag in production
+  serviceAccountAnnotations: {} # IRSA role με s3:PutObject
+
+networkPolicy:
+  enabled: true
+  ingressControllerNamespace: ingress-nginx
+  monitoringNamespace: monitoring

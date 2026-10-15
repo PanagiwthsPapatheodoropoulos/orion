@@ -1,0 +1,101 @@
+{{- if and .Values.remediationHandler.enabled .Values.infraWatcher.enabled }}
+{{- $fullname := include "orion.fullname" . }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $fullname }}-infra-watcher
+  labels: {{- include "orion.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $fullname }}-pod-reader
+  labels: {{- include "orion.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+---
+{{- $namespaces := dict }}
+{{- range $svc, $t := .Values.remediationHandler.targets }}{{- $_ := set $namespaces $t.namespace true }}{{- end }}
+{{- range $ns, $_ := $namespaces }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $fullname }}-pod-reader
+  namespace: {{ $ns }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $fullname }}-infra-watcher
+    namespace: {{ $.Release.Namespace }}
+  - kind: ServiceAccount
+    name: {{ $fullname }}-rca-worker
+    namespace: {{ $.Release.Namespace }}
+roleRef: { kind: ClusterRole, name: {{ $fullname }}-pod-reader, apiGroup: rbac.authorization.k8s.io }
+---
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-infra-watcher
+  labels:
+    {{- include "orion.labels" . | nindent 4 }}
+    app.kubernetes.io/component: infra-watcher
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/component: infra-watcher }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/component: infra-watcher, app.kubernetes.io/part-of: orion }
+    spec:
+      serviceAccountName: {{ $fullname }}-infra-watcher
+      securityContext: { runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
+      volumes:
+        - name: targets
+          configMap: { name: {{ $fullname }}-remediation-targets }
+      containers:
+        - name: infra-watcher
+          image: "{{ .Values.rcaWorker.image.repository }}:{{ .Values.rcaWorker.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.rcaWorker.image.pullPolicy }}
+          command: ["python", "-m", "app.infra_detector_k8s"]
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+          env:
+            - name: INGESTION_CORE_BASE
+              value: "http://{{ $fullname }}-ingestion-core:8080"
+            - name: ORION_INTERNAL_SHARED_SECRET
+              valueFrom:
+                secretKeyRef: { name: orion-application-secrets, key: internal-secret }
+            - name: INFRA_SCAN_INTERVAL_SECONDS
+              value: {{ .Values.infraWatcher.scanIntervalSeconds | quote }}
+            - name: INFRA_LOG_SCAN
+              value: {{ .Values.infraWatcher.logScan | quote }}
+            - name: INFRA_LOG_WARN
+              value: {{ .Values.infraWatcher.logWarn | quote }}
+            - name: INFRA_LOG_EXTRA
+              value: {{ .Values.infraWatcher.logExtra | quote }}
+            - name: INFRA_LOG_IGNORE
+              value: {{ .Values.infraWatcher.logIgnore | quote }}
+            - name: INFRA_LOG_CLOCK_SKEW_SECONDS
+              value: {{ .Values.infraWatcher.clockSkewSeconds | quote }}
+            - name: INFRA_LOG_JSON_LEVEL
+              value: {{ .Values.infraWatcher.logJson.level | quote }}
+            - name: INFRA_LOG_JSON_MSG
+              value: {{ .Values.infraWatcher.logJson.msg | quote }}
+            - name: INFRA_LOG_JSON_LOGGER
+              value: {{ .Values.infraWatcher.logJson.logger | quote }}
+            - name: INFRA_LOG_JSON_STACK
+              value: {{ .Values.infraWatcher.logJson.stack | quote }}
+            - name: INFRA_LOG_JSON_MAX_LINES
+              value: {{ .Values.infraWatcher.logJson.maxLines | quote }}
+            - name: INFRA_LOG_JSON_MAX_BYTES
+              value: {{ .Values.infraWatcher.logJson.maxBytes | quote }}
+            - name: REMEDIATION_TARGETS_CONFIG
+              value: /etc/orion/remediation-targets.json
+          volumeMounts:
+            - { name: targets, mountPath: /etc/orion, readOnly: true }
+          resources: {{- toYaml .Values.infraWatcher.resources | nindent 12 }}
+{{- end }}

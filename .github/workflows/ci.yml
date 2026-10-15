@@ -1,0 +1,105 @@
+name: ORION CI — Verification & Testing
+
+on:
+  push: { branches: [develop] }   # main is verified by the CD workflow's `verify` job
+  pull_request: { branches: [main] }
+  workflow_call:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  unit-test-ingestion-core:
+    name: Java Unit Tests (H2, no external deps)
+    runs-on: ubuntu-latest
+    env:
+      SPRING_PROFILES_ACTIVE: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { java-version: "21", distribution: "temurin", cache: maven }
+      - name: Run unit tests only
+        run: |
+          cd ingestion-core
+          mvn clean test -B -Dtest='!*IntegrationTest' -Dspring.profiles.active=test
+
+  integration-test-ingestion-core:
+    name: Java Integration Tests (Testcontainers — needs Docker)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { java-version: "21", distribution: "temurin", cache: maven }
+      - name: Run integration tests
+        run: |
+          cd ingestion-core
+          mvn test -B -Dtest='*IntegrationTest'
+
+  lint-infra:
+    name: Helm lint & Compose validation
+    runs-on: ubuntu-latest
+    env:
+      ORION_JWT_SECRET: ci-only-jwt-secret-0123456789abcdef
+      ORION_INTERNAL_SHARED_SECRET: ci-only-internal-secret-0123456789
+      REDIS_PASSWORD: ci
+      POSTGRES_PASSWORD: ci
+      ORION_ADMIN_PASSWORD: ci-only-admin-password
+      GRAFANA_ADMIN_PASSWORD: ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with: { version: v3.14.0 }
+      - name: Compose file is valid
+        run: docker compose config -q
+      - name: Helm lint and render (dev and prod values)
+        run: |
+          helm lint helm/orion -f helm/orion/values-dev.yaml
+          helm template orion-dev helm/orion -f helm/orion/values-dev.yaml > /dev/null
+          helm template orion-prod helm/orion -f helm/orion/values-prod.yaml > /dev/null
+
+  secret-scan:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  test-rca-worker:
+    name: Python RCA Worker Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: "pip" }
+      - run: |
+          cd rca-worker
+          pip install -r requirements-dev.txt
+          python -m pytest tests/
+
+  test-ui:
+    name: React UI Tests & Build (Tailwind v4)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          {
+            node-version: 22,
+            cache: "npm",
+            cache-dependency-path: ui/package-lock.json,
+          }
+      - run: |
+          cd ui
+          npm ci
+          npm run test
+          npm run build

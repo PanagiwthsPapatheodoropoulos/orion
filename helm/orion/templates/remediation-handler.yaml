@@ -1,0 +1,98 @@
+{{- if .Values.remediationHandler.enabled }}
+{{- $fullname := include "orion.fullname" . }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $fullname }}-remediation
+  labels: {{- include "orion.labels" . | nindent 4 }}
+  {{- with .Values.remediationHandler.serviceAccountAnnotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $fullname }}-remediation
+  labels: {{- include "orion.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "delete"]
+---
+{{- $namespaces := dict }}
+{{- range $svc, $t := .Values.remediationHandler.targets }}{{- $_ := set $namespaces $t.namespace true }}{{- end }}
+{{- range $ns, $_ := $namespaces }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $fullname }}-remediation
+  namespace: {{ $ns }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $fullname }}-remediation
+    namespace: {{ $.Release.Namespace }}
+roleRef: { kind: ClusterRole, name: {{ $fullname }}-remediation, apiGroup: rbac.authorization.k8s.io }
+---
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $fullname }}-remediation-targets
+  labels: {{- include "orion.labels" . | nindent 4 }}
+data:
+  remediation-targets.json: {{ .Values.remediationHandler.targets | toJson | quote }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-remediation
+  labels:
+    {{- include "orion.labels" . | nindent 4 }}
+    app.kubernetes.io/component: remediation-handler
+spec:
+  replicas: {{ .Values.remediationHandler.replicaCount }}
+  selector:
+    matchLabels: { app.kubernetes.io/component: remediation-handler }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/component: remediation-handler, app.kubernetes.io/part-of: orion }
+    spec:
+      serviceAccountName: {{ $fullname }}-remediation
+      securityContext: { runAsNonRoot: true, runAsUser: 10001, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: remediation-handler
+          image: "{{ .Values.remediationHandler.image.repository }}:{{ .Values.remediationHandler.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.remediationHandler.image.pullPolicy }}
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          env:
+            - name: ORION_NAMESPACE
+              value: {{ .Release.Namespace | quote }}
+            - name: AWS_REGION
+              value: {{ .Values.externalInfra.awsRegion | quote }}
+            {{- if .Values.externalInfra.awsEndpointOverride }}
+            - name: AWS_ENDPOINT_OVERRIDE
+              value: {{ .Values.externalInfra.awsEndpointOverride | quote }}
+            - name: AWS_ACCESS_KEY_ID
+              value: {{ .Values.externalInfra.emulatorAccessKey | default "test" | quote }}
+            - name: AWS_SECRET_ACCESS_KEY
+              value: {{ .Values.externalInfra.emulatorSecretKey | default "test" | quote }}
+            {{- end }}
+            - name: REMEDIATION_QUEUE_NAME
+              value: {{ .Values.remediationHandler.queueName | quote }}
+            - name: REMEDIATION_TARGETS_CONFIG
+              value: /etc/orion/remediation-targets.json
+            - name: ORION_REMEDIATION_SIGNING_KEY
+              valueFrom:
+                secretKeyRef: { name: orion-application-secrets, key: remediation-signing-key }
+            - name: ORION_INTERNAL_SHARED_SECRET
+              valueFrom:
+                secretKeyRef: { name: orion-application-secrets, key: internal-secret }
+            - name: REMEDIATION_GATE_URL
+              value: "http://{{ $fullname }}-ingestion-core:8080"
+          volumeMounts:
+            - { name: targets, mountPath: /etc/orion, readOnly: true }
+          resources: {{- toYaml .Values.remediationHandler.resources | nindent 12 }}
+      volumes:
+        - name: targets
+          configMap: { name: {{ $fullname }}-remediation-targets }
+{{- end }}

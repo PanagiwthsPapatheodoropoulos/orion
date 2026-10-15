@@ -1,0 +1,5 @@
+{
+  "apiBase": "/api",
+  "wsEndpoint": "/ws/incidents",
+  "appName": "ORION Command Center"
+}

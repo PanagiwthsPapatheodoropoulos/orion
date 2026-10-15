@@ -1,0 +1,41 @@
+{
+  "name": "orion-findings",
+  "displayName": "ORION Findings",
+  "version": "0.1.0",
+  "engines": { "vscode": "^1.85.0" },
+  "main": "./extension.js",
+  "activationEvents": ["onStartupFinished"],
+  "contributes": {
+    "views": { "explorer": [{ "id": "orion.findings", "name": "ORION Findings" }] },
+    "commands": [
+      { "command": "orion.refresh", "title": "ORION: Refresh findings" },
+      { "command": "orion.setPassword", "title": "ORION: Set password" },
+      { "command": "orion.openUi", "title": "ORION: Open dashboard" },
+      { "command": "orion.connectWorkspace", "title": "ORION: Connect this project" },
+      { "command": "orion.startStack", "title": "ORION: Start stack (docker compose up -d)" },
+      { "command": "orion.copyBrief", "title": "Copy fix brief" },
+      { "command": "orion.ack", "title": "Acknowledge" },
+      { "command": "orion.resolve", "title": "Mark resolved" },
+      { "command": "orion.mute", "title": "Mute service for 1 hour" },
+      { "command": "orion.previewPatch", "title": "Preview fix in editor" },
+      { "command": "orion.stopStack", "title": "ORION: Stop stack (docker compose stop)" }
+    ],
+    "menus": {
+      "view/item/context": [
+        { "command": "orion.copyBrief", "when": "view == orion.findings && viewItem == finding" },
+        { "command": "orion.previewPatch", "when": "view == orion.findings && viewItem == finding" },
+        { "command": "orion.ack", "when": "view == orion.findings && viewItem == finding" },
+        { "command": "orion.resolve", "when": "view == orion.findings && viewItem == finding" },
+        { "command": "orion.mute", "when": "view == orion.findings && viewItem == finding" }
+      ]
+    },
+    "configuration": {
+      "properties": {
+        "orion.url": { "type": "string", "default": "http://localhost:52305" },
+        "orion.username": { "type": "string", "default": "viewer", "description": "Ack/resolve/mute need an OPERATOR or ADMIN account." },
+        "orion.pollSeconds": { "type": "number", "default": 30 },
+        "orion.stackPath": { "type": "string", "default": "", "description": "Folder containing ORION's docker-compose.yml" }
+      }
+    }
+  }
+}

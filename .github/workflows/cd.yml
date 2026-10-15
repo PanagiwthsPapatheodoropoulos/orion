@@ -1,0 +1,189 @@
+name: ORION CD — Build & Deploy
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+env:
+  REGISTRY: ghcr.io
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: CI gate
+    uses: ./.github/workflows/ci.yml
+
+  build-and-push:
+    name: Build & Push Images
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image_tag: ${{ steps.meta.outputs.tag }}
+      image_prefix: ${{ steps.prefix.outputs.value }}
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Image prefix (lowercase)
+        id: prefix
+        run: echo "value=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/orion" >> "$GITHUB_OUTPUT"
+
+      - name: Compute Tag
+        id: meta
+        run: echo "tag=$(echo ${{ github.sha }} | cut -c1-7)" >> "$GITHUB_OUTPUT"
+
+      - name: Build & Push Ingestion Core
+        uses: docker/build-push-action@v5
+        with:
+          context: ./ingestion-core
+          push: true
+          cache-from: type=gha,scope=ingestion-core
+          cache-to: type=gha,mode=max,scope=ingestion-core
+          tags: |
+            ${{ steps.prefix.outputs.value }}/ingestion-core:${{ steps.meta.outputs.tag }}
+            ${{ steps.prefix.outputs.value }}/ingestion-core:latest
+
+      - name: Build & Push RCA Worker
+        uses: docker/build-push-action@v5
+        with:
+          context: ./rca-worker
+          push: true
+          cache-from: type=gha,scope=rca-worker
+          cache-to: type=gha,mode=max,scope=rca-worker
+          tags: |
+            ${{ steps.prefix.outputs.value }}/rca-worker:${{ steps.meta.outputs.tag }}
+            ${{ steps.prefix.outputs.value }}/rca-worker:latest
+
+      - name: Build & Push UI
+        uses: docker/build-push-action@v5
+        with:
+          context: ./ui
+          push: true
+          cache-from: type=gha,scope=ui
+          cache-to: type=gha,mode=max,scope=ui
+          tags: |
+            ${{ steps.prefix.outputs.value }}/ui:${{ steps.meta.outputs.tag }}
+            ${{ steps.prefix.outputs.value }}/ui:latest
+
+      - name: Build & Push K8s Remediation Handler
+        uses: docker/build-push-action@v5
+        with:
+          context: ./remediation-lambda
+          file: ./remediation-lambda/Dockerfile.k8s
+          push: true
+          tags: |
+            ${{ steps.prefix.outputs.value }}/remediation-k8s:${{ steps.meta.outputs.tag }}
+            ${{ steps.prefix.outputs.value }}/remediation-k8s:latest
+
+      - name: Build & Push Floci Init (staging bootstrap Job)
+        uses: docker/build-push-action@v5
+        with:
+          context: ./infra/floci-init
+          push: true
+          tags: |
+            ${{ steps.prefix.outputs.value }}/floci-init:${{ steps.meta.outputs.tag }}
+            ${{ steps.prefix.outputs.value }}/floci-init:latest
+
+  scan:
+    name: Image vulnerability scan
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [ingestion-core, rca-worker, ui, remediation-k8s]
+    steps:
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ needs.build-and-push.outputs.image_prefix }}/${{ matrix.image }}:${{ needs.build-and-push.outputs.image_tag }}
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+
+  deploy-staging:
+    name: Deploy to Staging
+    needs: [build-and-push, scan]
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with: { version: v3.14.0 }
+      - uses: azure/k8s-set-context@v3
+        with: { kubeconfig: "${{ secrets.STAGING_KUBECONFIG }}" }
+      - name: Deploy Chart to Staging
+        env:
+          JWT_SECRET: ${{ secrets.STAGING_JWT_SECRET }}
+          SIGNING_KEY: ${{ secrets.STAGING_REMEDIATION_SIGNING_KEY }}
+          INTERNAL_SECRET: ${{ secrets.STAGING_INTERNAL_SECRET }}
+          REDIS_PW: ${{ secrets.STAGING_REDIS_PASSWORD }}
+          PG_PW: ${{ secrets.STAGING_POSTGRES_PASSWORD }}
+          ADMIN_HASH: ${{ secrets.STAGING_ADMIN_BCRYPT_HASH }}
+        run: |
+          helm upgrade --install orion-staging helm/orion \
+            --namespace orion-staging --create-namespace \
+            -f helm/orion/values-dev.yaml \
+            --set ingestionCore.image.repository=${{ needs.build-and-push.outputs.image_prefix }}/ingestion-core \
+            --set rcaWorker.image.repository=${{ needs.build-and-push.outputs.image_prefix }}/rca-worker \
+            --set ui.image.repository=${{ needs.build-and-push.outputs.image_prefix }}/ui \
+            --set remediationHandler.image.repository=${{ needs.build-and-push.outputs.image_prefix }}/remediation-k8s \
+            --set ingestionCore.image.tag=${{ needs.build-and-push.outputs.image_tag }} \
+            --set rcaWorker.image.tag=${{ needs.build-and-push.outputs.image_tag }} \
+            --set ui.image.tag=${{ needs.build-and-push.outputs.image_tag }} \
+            --set remediationHandler.image.tag=${{ needs.build-and-push.outputs.image_tag }} \
+            --set-string "secrets.jwtSecret=$JWT_SECRET" \
+            --set-string "secrets.remediationSigningKey=$SIGNING_KEY" \
+            --set-string "secrets.internalSharedSecret=$INTERNAL_SECRET" \
+            --set-string "secrets.redisPassword=$REDIS_PW" \
+            --set-string "secrets.postgresPassword=$PG_PW" \
+            --set-string "secrets.adminBcryptHash=$ADMIN_HASH" \
+            --wait --timeout 600s
+
+  deploy-production:
+    name: Deploy to Production
+    needs: [build-and-push, deploy-staging]
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with: { version: v3.14.0 }
+      - uses: azure/k8s-set-context@v3
+        with: { kubeconfig: "${{ secrets.PROD_KUBECONFIG }}" }
+      - name: Deploy Chart to Production
+        run: |
+          helm upgrade --install orion-prod helm/orion \
+            --namespace orion \
+            -f helm/orion/values-prod.yaml \
+            --set secrets.useExternalSecrets=true \
+            --set ingestionCore.image.repository=${{ needs.build-and-push.outputs.image_prefix }}/ingestion-core \
+            --set rcaWorker.image.repository=${{ needs.build-and-push.outputs.image_prefix }}/rca-worker \
+            --set ui.image.repository=${{ needs.build-and-push.outputs.image_prefix }}/ui \
+            --set remediationHandler.image.repository=${{ needs.build-and-push.outputs.image_prefix }}/remediation-k8s \
+            --set ingestionCore.image.tag=${{ needs.build-and-push.outputs.image_tag }} \
+            --set rcaWorker.image.tag=${{ needs.build-and-push.outputs.image_tag }} \
+            --set ui.image.tag=${{ needs.build-and-push.outputs.image_tag }} \
+            --set remediationHandler.image.tag=${{ needs.build-and-push.outputs.image_tag }} \
+            --atomic --timeout 600s

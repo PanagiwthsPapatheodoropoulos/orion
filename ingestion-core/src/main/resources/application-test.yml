@@ -1,0 +1,32 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:orion_test;MODE=PostgreSQL;DB_CLOSE_DELAY=-1
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: sa
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+  flyway:
+    enabled: false
+  kafka:
+    bootstrap-servers: localhost:9999
+    listener:
+      auto-startup: false
+
+orion:
+  oauth2:
+    enabled: true
+    worker-client-secret: test-worker-client-secret-minimum-32-chars
+  jwt:
+    secret: test-secret-minimum-32-characters-long-ok
+  internal:
+    shared-secret: test-internal-secret-minimum-32-chars
+  aws:
+    endpoint-override: http://localhost:4566
+    region: us-east-1
+  login:
+    max-attempts: 5
+    lockout-window-seconds: 900
+  remediation:
+    signing-key: test-remediation-signing-key-32chars

@@ -1,0 +1,84 @@
+{
+  "title": "ORION — Operations Overview",
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "refresh": "10s",
+  "panels": [
+    {
+      "id": 1,
+      "title": "Incidents Processed (rate, 5m)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "targets": [
+        {
+          "expr": "rate(orion_rca_incidents_processed_total[5m])",
+          "legendFormat": "{{status}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "SQS Processing Errors (rate, 5m)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "targets": [
+        {
+          "expr": "rate(orion_rca_sqs_processing_errors_total[5m])",
+          "legendFormat": "errors/sec"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Ingestion Core — HTTP p95 Latency",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum(rate(http_server_requests_seconds_bucket{job=\"orion-ingestion-core\"}[5m])) by (le, uri))",
+          "legendFormat": "{{uri}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Ingestion Core — JVM Heap Used",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "targets": [
+        {
+          "expr": "jvm_memory_used_bytes{job=\"orion-ingestion-core\", area=\"heap\"}",
+          "legendFormat": "{{id}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Login Lockouts (rate, 5m)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
+      "targets": [
+        {
+          "expr": "rate(orion_login_lockouts_total[5m])",
+          "legendFormat": "lockouts/sec"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Spans Ingested / Parse Errors (rate, 1m)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
+      "targets": [
+        {
+          "expr": "rate(orion_ingestion_spans_consumed_total[1m])",
+          "legendFormat": "spans/sec"
+        },
+        {
+          "expr": "rate(orion_ingestion_parse_errors_total[1m])",
+          "legendFormat": "parse errors/sec"
+        }
+      ]
+    }
+  ]
+}

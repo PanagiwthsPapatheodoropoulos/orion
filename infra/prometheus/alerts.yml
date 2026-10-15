@@ -1,0 +1,66 @@
+groups:
+  - name: orion
+    rules:
+      - alert: OrionComponentDown
+        expr: up{job=~"orion-.*"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations: { summary: "{{ $labels.job }} cannot be scraped" }
+
+      - alert: OrionDependencyDown
+        expr: min by (dependency) (orion_dependency_up) == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations: { summary: "ingestion-core cannot reach {{ $labels.dependency }}" }
+
+      - alert: OrionCollectorRefusingSpans
+        expr: sum(rate(otelcol_receiver_refused_spans_total[5m])) > 0
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "The collector is refusing spans (memory_limiter): applications are losing telemetry" }
+
+      - alert: OrionCollectorKafkaExportFailing
+        expr: sum(rate(otelcol_exporter_send_failed_spans_total[5m])) > 0
+        for: 5m
+        labels: { severity: critical }
+        annotations: { summary: "The collector cannot write to Kafka" }
+
+      - alert: OrionKafkaConsumerLag
+        expr: max(kafka_consumer_fetch_manager_records_lag_max) > 50000
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: "ingestion-core is falling behind on otel.traces" }
+
+      - alert: OrionTraceParseErrors
+        expr: rate(orion_ingestion_parse_errors_total[5m]) > 0
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: "Trace messages fail to parse (check the DLT topic otel.traces.DLT)" }
+
+      - alert: OrionFindingsDroppingSpans
+        expr: rate(orion_findings_spans_dropped_total[5m]) > 0
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: "Finding analysis is shedding spans: raise ORION_FINDINGS buffer or scale out" }
+
+      - alert: OrionAlertDeliveryFailing
+        expr: increase(orion_sns_alert_failures_total[10m]) > 0
+        labels: { severity: critical }
+        annotations: { summary: "Anomaly alerts are failing to reach SNS (they are parked in the Redis DLQ)" }
+
+      - alert: OrionRcaErrors
+        expr: rate(orion_rca_sqs_processing_errors_total[5m]) > 0
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: "The RCA worker is failing to process incident messages" }
+
+      - alert: OrionHeapNearLimit
+        expr: sum by (instance) (jvm_memory_used_bytes{job="orion-ingestion-core",area="heap"}) / sum by (instance) (jvm_memory_max_bytes{job="orion-ingestion-core",area="heap"}) > 0.9
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: "ingestion-core heap above 90%" }
+
+      - alert: OrionRemediationFailed
+        expr: increase(orion_remediation_actions_total{state="FAILED"}[30m]) > 0
+        labels: { severity: warning }
+        annotations: { summary: "A remediation action failed or never reported back (check the incident ledger)" }

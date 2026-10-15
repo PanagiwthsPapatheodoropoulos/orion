@@ -1,0 +1,7 @@
+apiVersion: v2
+name: orion
+description: Enterprise Autonomous Production Reliability & Incident Response Engine
+type: application
+version: 5.2.0
+appVersion: "5.2.0"
+dependencies: []

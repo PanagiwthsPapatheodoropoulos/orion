@@ -1,0 +1,11 @@
+version: 2
+updates:
+  - { package-ecosystem: maven, directory: /ingestion-core, schedule: { interval: weekly } }
+  - { package-ecosystem: npm, directory: /ui, schedule: { interval: weekly } }
+  - { package-ecosystem: pip, directory: /rca-worker, schedule: { interval: weekly } }
+  - { package-ecosystem: pip, directory: /remediation-lambda, schedule: { interval: weekly } }
+  - { package-ecosystem: docker, directory: /ingestion-core, schedule: { interval: weekly } }
+  - { package-ecosystem: docker, directory: /rca-worker, schedule: { interval: weekly } }
+  - { package-ecosystem: docker, directory: /ui, schedule: { interval: weekly } }
+  - { package-ecosystem: docker, directory: /infra/floci-init, schedule: { interval: weekly } }
+  - { package-ecosystem: github-actions, directory: /, schedule: { interval: weekly } }
