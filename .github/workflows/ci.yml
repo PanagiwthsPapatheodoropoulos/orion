@@ -19,7 +19,7 @@ jobs:
     env:
       SPRING_PROFILES_ACTIVE: test
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-java@v4
         with: { java-version: "21", distribution: "temurin", cache: maven }
       - name: Run unit tests only
@@ -31,7 +31,7 @@ jobs:
     name: Java Integration Tests (Testcontainers — needs Docker)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-java@v4
         with: { java-version: "21", distribution: "temurin", cache: maven }
       - name: Run integration tests
@@ -50,7 +50,7 @@ jobs:
       ORION_ADMIN_PASSWORD: ci-only-admin-password
       GRAFANA_ADMIN_PASSWORD: ci
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: azure/setup-helm@v4
         with: { version: v3.14.0 }
       - name: Compose file is valid
@@ -68,7 +68,7 @@ jobs:
       contents: read
       pull-requests: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: { fetch-depth: 0 }
       - uses: gitleaks/gitleaks-action@v2
         env:
@@ -78,7 +78,7 @@ jobs:
     name: Python RCA Worker Tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v5
         with: { python-version: "3.12", cache: "pip" }
       - run: |
@@ -90,7 +90,7 @@ jobs:
     name: React UI Tests & Build (Tailwind v4)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
         with:
           {
