@@ -5,7 +5,7 @@ redis==5.0.3
 networkx==3.3
 scikit-learn==1.4.2
 numpy==1.26.4
-pyarrow==15.0.2
+pyarrow==26.0.0
 duckdb==0.10.1
 prometheus-client==0.20.0
 requests==2.31.0
