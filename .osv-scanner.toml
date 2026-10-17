@@ -1,0 +1,6 @@
+# OSV Scanner configuration (used by .github/workflows/ci.yml).
+# Add accepted/unfixable vulnerabilities with an expiry date, for example:
+# [[IgnoredVulns]]
+# id = "GHSA-xxxx-xxxx-xxxx"
+# ignoreUntil = 2026-12-31
+# reason = "Not reachable in ORION; awaiting upstream release"

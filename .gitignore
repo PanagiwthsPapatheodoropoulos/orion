@@ -1,6 +1,4 @@
-# ==============================================================================
 # Environment & Secrets
-# ==============================================================================
 .env
 .env.*
 .env.local
@@ -23,9 +21,7 @@ infra/tls/*.crt
 infra/tls/*.key
 secrets/
 
-# ==============================================================================
 # Local Runtime, Volumes & Database State
-# ==============================================================================
 floci_data/
 postgres_data/
 redis_data/
@@ -39,12 +35,15 @@ zookeeper_data/
 remediation_ledger.db
 .orion/
 **/.orion/
+orion-fixes/
+**/orion-fixes/
+workspace/
+!workspace/.gitkeep
+orion-full-report.md
 docker-compose.orion-overlay.yml
 docker-compose.override.yml
 
-# ==============================================================================
 # Prompts, Spec / Scratch Docs & PowerShell Scripts
-# ==============================================================================
 context.txt
 *.ps1
 dump-context.ps1
@@ -52,14 +51,13 @@ idea.md
 orion_implementation.md
 orion_master_implementation.md
 ORION_FINAL_PRODUCTION_CANONICAL.md
-# Ignore loose markdown files except README
 *.md
 !README.md
+!CONTRIBUTING.md
+!SECURITY.md
 !docs/**/*.md
-
-# ==============================================================================
+todo.txt
 # Java / Maven (ingestion-core)
-# ==============================================================================
 target/
 **/target/
 *.class
@@ -74,9 +72,7 @@ hs_err_pid*
 replay_pid*
 .mvn/wrapper/maven-wrapper.jar
 
-# ==============================================================================
 # Python (rca-worker, remediation-lambda, tools, tests)
-# ==============================================================================
 __pycache__/
 **/__pycache__/
 *.py[cod]
@@ -85,6 +81,7 @@ __pycache__/
 **/.pytest_cache/
 .venv/
 **/.venv/
+.venv-*
 venv/
 **/venv/
 env/
@@ -103,9 +100,7 @@ develop-eggs/
 eggs/
 .eggs/
 
-# ==============================================================================
 # Node / React / TypeScript (ui)
-# ==============================================================================
 node_modules/
 **/node_modules/
 ui/dist/
@@ -118,9 +113,7 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 
-# ==============================================================================
 # IDEs, Editors & OS Files
-# ==============================================================================
 .idea/
 **/.idea/
 *.iml
@@ -135,9 +128,7 @@ pnpm-debug.log*
 Thumbs.db
 desktop.ini
 
-# ==============================================================================
 # Logs & Temp
-# ==============================================================================
 *.log
 logs/
 tmp/
