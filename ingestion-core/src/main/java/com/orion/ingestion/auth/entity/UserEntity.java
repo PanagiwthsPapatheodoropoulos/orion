@@ -36,4 +36,9 @@ public class UserEntity {
     @Column(nullable = false)
     @Builder.Default
     private Instant createdAt = Instant.now();
+
+    /** Bumped on password change / reset: every access token carrying an older value is dead. */
+    @Column(name = "token_version", nullable = false)
+    @Builder.Default
+    private int tokenVersion = 0;
 }
