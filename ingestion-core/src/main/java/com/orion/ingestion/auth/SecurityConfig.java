@@ -12,6 +12,9 @@ import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.web.authentication.HttpStatusEntryPoint;
 
 @Configuration
 @EnableWebSecurity
@@ -29,7 +32,7 @@ public class SecurityConfig {
                 .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 // unauthenticated -> 401 (the default is 403, which the UI's silent token refresh never reacts to)
                 .exceptionHandling(e -> e.authenticationEntryPoint(
-                        new org.springframework.security.web.authentication.HttpStatusEntryPoint(org.springframework.http.HttpStatus.UNAUTHORIZED)))
+                        new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)))
                 .authorizeHttpRequests(auth -> auth
                         // Liveness/readiness probes: open at app layer, network-restricted by compose/K8s
                         .requestMatchers("/actuator/health/**", "/actuator/prometheus").permitAll()
@@ -52,17 +55,17 @@ public class SecurityConfig {
         return new BCryptPasswordEncoder();
     }
 
-    // Bug 5 fix: Αποτροπή διπλής εγγραφής των OncePerRequestFilter στο Servlet container εκτός SecurityFilterChain
+    // Prevent servlet container double-registration of security filters outside SecurityFilterChain.
     @Bean
-    public org.springframework.boot.web.servlet.FilterRegistrationBean<JwtAuthFilter> jwtAuthFilterRegistration(JwtAuthFilter filter) {
-        var reg = new org.springframework.boot.web.servlet.FilterRegistrationBean<>(filter);
+    public FilterRegistrationBean<JwtAuthFilter> jwtAuthFilterRegistration(JwtAuthFilter filter) {
+        var reg = new FilterRegistrationBean<>(filter);
         reg.setEnabled(false);
         return reg;
     }
 
     @Bean
-    public org.springframework.boot.web.servlet.FilterRegistrationBean<CsrfDoubleSubmitFilter> csrfFilterRegistration(CsrfDoubleSubmitFilter filter) {
-        var reg = new org.springframework.boot.web.servlet.FilterRegistrationBean<>(filter);
+    public FilterRegistrationBean<CsrfDoubleSubmitFilter> csrfFilterRegistration(CsrfDoubleSubmitFilter filter) {
+        var reg = new FilterRegistrationBean<>(filter);
         reg.setEnabled(false);
         return reg;
     }

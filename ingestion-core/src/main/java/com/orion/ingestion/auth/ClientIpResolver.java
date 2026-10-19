@@ -5,10 +5,7 @@ import jakarta.servlet.http.HttpServletRequest;
 public final class ClientIpResolver {
     private ClientIpResolver() {}
 
-    /**
-     * Bug 17 fix: Εξάγει την πραγματική IP πελάτη από το πρώτο entry του X-Forwarded-For header
-     * εφόσον υπάρχει έγκυρος reverse proxy / ingress, διαφορετικά fallback στο getRemoteAddr().
-     */
+    /** Resolves client IP using Tomcat's RemoteIpValve-rewritten remote address rather than raw headers. */
     public static String resolve(HttpServletRequest req) {
         if (req == null) return "unknown";
         // Never read X-Forwarded-For directly: it is client-controlled and defeats the login lockout.

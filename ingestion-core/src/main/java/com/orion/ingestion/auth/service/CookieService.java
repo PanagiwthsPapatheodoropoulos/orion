@@ -10,6 +10,8 @@ import org.springframework.stereotype.Service;
 
 import java.util.Arrays;
 import java.util.Optional;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 
 @Service
 public class CookieService {
@@ -18,7 +20,7 @@ public class CookieService {
     public static final String REFRESH_COOKIE_NAME = "orion_refresh_token";
     public static final String CSRF_COOKIE_NAME = "XSRF-TOKEN";
 
-    private final org.springframework.core.env.Environment env;
+    private final Environment env;
 
     @Value("${orion.jwt.access-token-validity-ms:900000}")
     private long accessMs;
@@ -29,13 +31,13 @@ public class CookieService {
     @Value("${orion.cookies.secure:}")   // empty = secure everywhere except the dev profile
     private String secureOverride;
 
-    public CookieService(org.springframework.core.env.Environment env) {
+    public CookieService(Environment env) {
         this.env = env;
     }
 
     private boolean isSecure() {
         if (!secureOverride.isBlank()) return Boolean.parseBoolean(secureOverride);
-        return !env.acceptsProfiles(org.springframework.core.env.Profiles.of("dev"));
+        return !env.acceptsProfiles(Profiles.of("dev"));
     }
 
     public void setAccessCookie(HttpServletResponse response, String accessToken) {

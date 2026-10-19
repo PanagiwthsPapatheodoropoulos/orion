@@ -20,7 +20,7 @@ public class Rfc9068TokenCustomizer implements OAuth2TokenCustomizer<JwtEncoding
         if (OAuth2TokenType.ACCESS_TOKEN.equals(context.getTokenType())) {
             Authentication principal = context.getPrincipal();
             
-            // RFC 9068 §2.2: Standard Audience and Client Identifier Claims
+            // RFC 9068 Section 2.2: Standard Audience and Client Identifier Claims
             context.getClaims().audience(List.of("orion-api"));
             context.getClaims().claim("client_id", context.getRegisteredClient().getClientId());
             context.getClaims().claim("auth_time", Instant.now().getEpochSecond());

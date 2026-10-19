@@ -37,10 +37,11 @@ import java.security.interfaces.RSAPrivateKey;
 import java.security.interfaces.RSAPublicKey;
 import java.time.Duration;
 import java.util.UUID;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 
 /** Off by default: the UI uses cookie sessions, and the RSA key below is generated per replica (needs a shared key before enabling with replicas > 1). */
 @Configuration(proxyBeanMethods = false)
-@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(name = "orion.oauth2.enabled", havingValue = "true")
+@ConditionalOnProperty(name = "orion.oauth2.enabled", havingValue = "true")
 public class AuthorizationServerConfig {
 
     @Value("${orion.oauth2.issuer-url:http://localhost:8080}")

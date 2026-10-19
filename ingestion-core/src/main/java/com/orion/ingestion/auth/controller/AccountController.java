@@ -23,6 +23,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.security.Principal;
 import java.util.Map;
+import com.orion.ingestion.auth.service.JwtService;
 
 @Tag(name = "Account", description = "Self-service account actions for the signed-in user")
 @RestController
@@ -35,7 +36,7 @@ public class AccountController {
     private final PasswordEncoder encoder;
     private final CookieService cookies;
     private final LoginRateLimiter limiter;
-    private final com.orion.ingestion.auth.service.JwtService jwt;
+    private final JwtService jwt;
 
     public record ChangePasswordRequest(
             @NotBlank(message = "Current password is required") String currentPassword,
@@ -59,6 +60,7 @@ public class AccountController {
         }
         limiter.resetOnSuccess(username, ip);
         user.setPasswordHash(encoder.encode(req.newPassword()));
+        user.setTokenVersion(user.getTokenVersion() + 1);
         users.save(user);
         refreshTokens.revokeAllForUser(user.getId());
         jwt.revokeAccessTokens(username);

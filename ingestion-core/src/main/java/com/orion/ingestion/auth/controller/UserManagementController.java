@@ -16,6 +16,11 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.Map;
+import com.orion.ingestion.audit.Auditable;
+import com.orion.ingestion.auth.repository.RefreshTokenRepository;
+import com.orion.ingestion.auth.service.JwtService;
+import org.springframework.transaction.annotation.Transactional;
+import java.security.Principal;
 
 /**
  * Admin-only user management: list users, create accounts, change roles, deactivate.
@@ -30,8 +35,8 @@ public class UserManagementController {
 
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
-    private final com.orion.ingestion.auth.repository.RefreshTokenRepository refreshTokenRepository;
-    private final com.orion.ingestion.auth.service.JwtService jwtService;
+    private final RefreshTokenRepository refreshTokenRepository;
+    private final JwtService jwtService;
 
     @Operation(summary = "List all user accounts")
     @ApiResponse(responseCode = "200", description = "User list")
@@ -48,7 +53,7 @@ public class UserManagementController {
     @ApiResponse(responseCode = "409", description = "Username already exists")
     @ApiResponse(responseCode = "422", description = "Invalid role")
     @PostMapping
-    @com.orion.ingestion.audit.Auditable
+    @Auditable
     public ResponseEntity<?> createUser(@Valid @RequestBody CreateUserRequest req) {
         if (userRepository.existsByUsernameIgnoreCase(req.username())) {
             return ResponseEntity.status(409)
@@ -67,11 +72,15 @@ public class UserManagementController {
     @ApiResponse(responseCode = "200", description = "Role updated")
     @ApiResponse(responseCode = "404", description = "User not found")
     @PatchMapping("/{id}/role")
-    @com.orion.ingestion.audit.Auditable
+    @Transactional
+    @Auditable
     public ResponseEntity<?> updateRole(
             @PathVariable Long id,
             @RequestBody Map<String, String> body) {
         String roleStr = body.get("role");
+        if (roleStr == null || roleStr.isBlank()) {
+            return ResponseEntity.unprocessableEntity().body(Map.of("error", "role is required"));
+        }
         UserRole newRole;
         try {
             newRole = UserRole.fromString(roleStr);
@@ -90,7 +99,9 @@ public class UserManagementController {
             return ResponseEntity.status(409).body(Map.of("error", "Cannot demote the last administrator"));
         }
         user.setRole(newRole);
+        user.setTokenVersion(user.getTokenVersion() + 1);      // every old access token (and WebSocket) dies; the next refresh carries the new role
         userRepository.save(user);
+        jwtService.revokeAccessTokens(user.getUsername());     // Redis marker: all replicas reject the old tokens immediately
         return ResponseEntity.ok(UserSummary.from(user));
     }
 
@@ -99,8 +110,8 @@ public class UserManagementController {
     @ApiResponse(responseCode = "404", description = "User not found")
     @ApiResponse(responseCode = "422", description = "Invalid password")
     @PutMapping("/{id}/password")
-    @org.springframework.transaction.annotation.Transactional
-    @com.orion.ingestion.audit.Auditable
+    @Transactional
+    @Auditable
     public ResponseEntity<?> resetPassword(@PathVariable Long id, @RequestBody Map<String, String> body) {
         String pw = body.get("password");
         if (pw == null || pw.length() < 12 || pw.length() > 72) {
@@ -109,6 +120,7 @@ public class UserManagementController {
         var user = userRepository.findById(id).orElse(null);
         if (user == null) return ResponseEntity.status(404).body(Map.of("error", "User not found"));
         user.setPasswordHash(passwordEncoder.encode(pw));
+        user.setTokenVersion(user.getTokenVersion() + 1);
         userRepository.save(user);
         refreshTokenRepository.revokeAllForUser(id);
         jwtService.revokeAccessTokens(user.getUsername());
@@ -119,8 +131,9 @@ public class UserManagementController {
     @ApiResponse(responseCode = "204", description = "User deleted")
     @ApiResponse(responseCode = "404", description = "User not found")
     @DeleteMapping("/{id}")
-    @com.orion.ingestion.audit.Auditable
-    public ResponseEntity<?> deleteUser(@PathVariable Long id, java.security.Principal principal) {
+    @Transactional
+    @Auditable
+    public ResponseEntity<?> deleteUser(@PathVariable Long id, Principal principal) {
         var target = userRepository.findById(id);
         if (target.isEmpty()) {
             return ResponseEntity.status(404).body(Map.of("error", "User not found"));
@@ -131,6 +144,8 @@ public class UserManagementController {
         if (target.get().getRole() == UserRole.ROLE_ADMIN && userRepository.countByRole(UserRole.ROLE_ADMIN) <= 1) {
             return ResponseEntity.status(409).body(Map.of("error", "Cannot delete the last administrator"));
         }
+        jwtService.revokeAccessTokens(target.get().getUsername());   // sessions and sockets of a deleted user stop working at once
+        refreshTokenRepository.revokeAllForUser(id);
         userRepository.deleteById(id);
         return ResponseEntity.noContent().build();
     }

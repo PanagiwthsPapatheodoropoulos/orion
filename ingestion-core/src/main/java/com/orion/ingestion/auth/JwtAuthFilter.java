@@ -1,7 +1,6 @@
 package com.orion.ingestion.auth;
 
 import com.orion.ingestion.auth.service.CookieService;
-import com.orion.ingestion.auth.service.JwtService;
 import io.jsonwebtoken.Claims;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -19,29 +18,19 @@ import java.util.List;
 @Component
 public class JwtAuthFilter extends OncePerRequestFilter {
 
-    private final JwtService jwtService;
+    private final SessionValidator sessions;
     private final CookieService cookieService;
     private final LocalBypass localBypass;
-    private final com.orion.ingestion.auth.repository.UserRepository users;
-    private final com.github.benmanes.caffeine.cache.Cache<String, String> currentRole =
-            com.github.benmanes.caffeine.cache.Caffeine.newBuilder()
-                    .expireAfterWrite(java.time.Duration.ofSeconds(30)).maximumSize(2000).build();
 
-    public JwtAuthFilter(JwtService jwtService, CookieService cookieService,
-                         com.orion.ingestion.auth.repository.UserRepository users, LocalBypass localBypass) {
-        this.jwtService = jwtService;
-        this.cookieService = cookieService;
-        this.users = users;
-        this.localBypass = localBypass;
+    public static int claimedVersion(Claims c) {
+        Integer v = c.get("tv", Integer.class);
+        return v == null ? 0 : v;
     }
 
-    /** The DB is the authority, not the role baked into a 15-minute token. "" = user no longer exists. */
-    private String roleOf(String username, String claimRole) {
-        try {
-            return currentRole.get(username, u -> users.findByUsername(u).map(x -> x.getRole().name()).orElse(""));
-        } catch (Exception e) {
-            return claimRole == null ? "" : claimRole;   // DB hiccup: fall back to the signed claim
-        }
+    public JwtAuthFilter(SessionValidator sessions, CookieService cookieService, LocalBypass localBypass) {
+        this.sessions = sessions;
+        this.cookieService = cookieService;
+        this.localBypass = localBypass;
     }
 
     @Override
@@ -50,21 +39,10 @@ public class JwtAuthFilter extends OncePerRequestFilter {
                                     FilterChain filterChain) throws ServletException, IOException {
 
         var tokenOpt = cookieService.extractCookie(request, CookieService.ACCESS_COOKIE_NAME);
-        if (tokenOpt.isPresent()) {
-            try {
-                Claims claims = jwtService.validateAndExtractClaims(tokenOpt.get());
-                String username = claims.getSubject();
-                String role = username == null ? "" : roleOf(username, claims.get("role", String.class));
-
-                if (username != null && !role.isEmpty() && !jwtService.isRevoked(claims)
-                        && SecurityContextHolder.getContext().getAuthentication() == null) {
-                    var auth = new UsernamePasswordAuthenticationToken(
-                            username, null, List.of(new SimpleGrantedAuthority(role)));
-                    SecurityContextHolder.getContext().setAuthentication(auth);
-                }
-            } catch (Exception e) {
-                SecurityContextHolder.clearContext();
-            }
+        if (tokenOpt.isPresent() && SecurityContextHolder.getContext().getAuthentication() == null) {
+            sessions.validate(tokenOpt.get()).ifPresent(s ->
+                    SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
+                            s.username(), null, List.of(new SimpleGrantedAuthority(s.role())))));
         }
         if (SecurityContextHolder.getContext().getAuthentication() == null && localBypass.allows(request)) {
             SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
