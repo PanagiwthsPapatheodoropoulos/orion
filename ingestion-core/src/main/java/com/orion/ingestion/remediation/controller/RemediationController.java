@@ -21,6 +21,10 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import com.orion.ingestion.remediation.service.RemediationAllowlist;
+import java.math.BigDecimal;
+import java.security.Principal;
+import java.util.HashMap;
 
 @Tag(name = "Remediation", description = "Manual and automated incident remediation action dispatchers")
 @RestController
@@ -34,8 +38,7 @@ public class RemediationController {
     @Value("${orion.aws.incidents-table-name:ActiveIncidents}")
     private String tableName;
 
-    @Value("${orion.remediation.monitored-services-allowlist:}")
-    private String allowlistRaw;
+    private final RemediationAllowlist allowlist;
 
     @Operation(summary = "Trigger remediation action for an open incident against verified target service")
     @ApiResponse(responseCode = "202", description = "Remediation action proposed to Remediation Gate")
@@ -46,7 +49,8 @@ public class RemediationController {
     @Auditable
     public ResponseEntity<?> remediate(
             @Parameter(description = "Incident identifier", example = "inc-a1b2c3d4")
-            @PathVariable String incidentId) {
+            @PathVariable String incidentId,
+            Principal principal) {
         if (!incidentId.matches("[A-Za-z0-9_-]{1,64}")) {
             return ResponseEntity.badRequest().body(Map.of("error", "invalid incident id format"));
         }
@@ -57,9 +61,7 @@ public class RemediationController {
         }
         String target = item.get("root_cause_service").s();
 
-        Set<String> allowlist = Stream.of(allowlistRaw.split(","))
-                .map(String::trim).filter(s -> !s.isBlank()).collect(Collectors.toSet());
-        if (!allowlist.isEmpty() && !allowlist.contains(target)) {
+        if (!allowlist.permits(target)) {
             return ResponseEntity.status(403).body(Map.of("error", "target not in monitored-services allowlist", "target", target));
         }
 
@@ -69,16 +71,16 @@ public class RemediationController {
         if ("NO_ACTION".equalsIgnoreCase(actionName)) {
             return ResponseEntity.status(409).body(Map.of("error", "RCA recommended no automated action for this incident"));
         }
-        Map<String, Object> params = new java.util.HashMap<>();
+        Map<String, Object> params = new HashMap<>();
         if (rec != null && rec.hasM() && rec.m().get("parameters") != null && rec.m().get("parameters").hasM()) {
             rec.m().get("parameters").m().forEach((k, v) -> {
                 if (v.s() != null) params.put(k, v.s());
-                else if (v.n() != null) params.put(k, new java.math.BigDecimal(v.n()));
+                else if (v.n() != null) params.put(k, new BigDecimal(v.n()));
             });
         }
         if (params.isEmpty()) params.put("container_id", target);
         var proposeReq = new ProposeRequest(incidentId, target, RemediationActionType.fromString(actionName), params);
-        var action = remediationService.propose(proposeReq, "MANUAL");
+        var action = remediationService.propose(proposeReq, "MANUAL:" + (principal != null ? principal.getName() : "operator"));
 
         return ResponseEntity.accepted().body(Map.of(
                 "actionId", action.getId(),

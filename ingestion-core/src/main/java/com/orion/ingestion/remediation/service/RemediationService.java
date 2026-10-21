@@ -22,6 +22,10 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
 import java.util.*;
+import com.orion.ingestion.config.RuntimeSettings;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.transaction.annotation.Propagation;
+import java.time.Duration;
 
 @Slf4j
 @Service
@@ -36,8 +40,7 @@ public class RemediationService {
     private final TransactionTemplate tx;
     private final io.micrometer.core.instrument.MeterRegistry meters;
 
-    @Value("${orion.remediation.monitored-services-allowlist:}")
-    private String allowlistRaw;
+    private final RemediationAllowlist allowlist;
 
     @Value("${orion.remediation.action-validity-seconds:300}")
     private long actionValiditySeconds;
@@ -51,8 +54,8 @@ public class RemediationService {
     @Value("${orion.remediation.max-auto-per-hour:3}")
     private int defaultMaxAutoPerHour;
 
-    private final org.springframework.data.redis.core.StringRedisTemplate redis;
-    private final com.orion.ingestion.config.RuntimeSettings settings;
+    private final StringRedisTemplate redis;
+    private final RuntimeSettings settings;
 
     private String computeDiff(Map<String, Object> params, RemediationActionType actionType) {
         List<ParamDiff> diffs = new ArrayList<>();
@@ -91,7 +94,7 @@ public class RemediationService {
         try {
             String key = "orion:auto-remediation:" + (System.currentTimeMillis() / 3_600_000L);
             Long n = redis.opsForValue().increment(key);
-            if (n != null && n == 1L) redis.expire(key, java.time.Duration.ofHours(2));
+            if (n != null && n == 1L) redis.expire(key, Duration.ofHours(2));
             return n != null && n <= cap;
         } catch (Exception e) {
             log.warn("Auto-remediation budget check failed, requiring human approval: {}", e.getMessage());
@@ -100,7 +103,7 @@ public class RemediationService {
     }
 
     /** The SNS publish of a dispatched action failed: close it now instead of waiting for the reaper. */
-    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void failDispatch(String actionId, String reason) {
         recordResult(actionId, "FAILED", Map.of("reason", reason));
     }
@@ -110,11 +113,8 @@ public class RemediationService {
         if (req.incidentId() == null || !req.incidentId().matches("[A-Za-z0-9_-]{1,64}")) {
             throw new IllegalArgumentException("invalid incident id");
         }
-        // the Gate is the single authority: every proposal (RCA worker, findings, manual) passes the same allowlist
-        List<String> allow = Arrays.stream(allowlistRaw.split(",")).map(String::trim).filter(s -> !s.isBlank()).toList();
-        if (!allow.isEmpty() && !allow.contains(req.serviceName())) {
-            throw new SecurityException("Target '" + req.serviceName() + "' is not in the monitored-services allowlist");
-        }
+        // the Gate is the single authority: every proposal (RCA worker, findings, manual) passes the same fail-closed allowlist
+        allowlist.require(req.serviceName());
         String actionId = "act-" + UUID.randomUUID().toString().substring(0, 12);
         String paramJson = toJson(req.parameters() != null ? req.parameters() : Map.of());
         String diffJson = computeDiff(req.parameters(), req.actionType());
@@ -127,14 +127,17 @@ public class RemediationService {
         }
         RemediationState initialState = eval.state();
 
-        // Supersede earlier pending proposals and leave a ledger entry for each one
-        for (RemediationActionEntity old : actionRepo.findByIncidentIdOrderByCreatedAtAsc(req.incidentId())) {
-            if (old.getState() == RemediationState.PROPOSED || old.getState() == RemediationState.AUTO_APPROVED) {
-                ledger.recordTransition(req.incidentId(), old.getId(), old.getState(), RemediationState.SUPERSEDED,
-                        "SYSTEM", toJson(Map.of("superseded_by", actionId)));
+        // Supersede earlier pending proposals (and ledger them), but only for a proposal that can actually proceed:
+        // a BLOCKED one must never cancel a valid proposal that is waiting for approval.
+        if (initialState != RemediationState.BLOCKED) {
+            for (RemediationActionEntity old : actionRepo.findByIncidentIdOrderByCreatedAtAsc(req.incidentId())) {
+                if (old.getState() == RemediationState.PROPOSED || old.getState() == RemediationState.AUTO_APPROVED) {
+                    ledger.recordTransition(req.incidentId(), old.getId(), old.getState(), RemediationState.SUPERSEDED,
+                            "SYSTEM", toJson(Map.of("superseded_by", actionId)));
+                }
             }
+            actionRepo.supersedePendingActions(req.incidentId(), actionId, Instant.now());
         }
-        actionRepo.supersedePendingActions(req.incidentId(), actionId, Instant.now());
 
         RemediationActionEntity action = RemediationActionEntity.builder()
                 .id(actionId)

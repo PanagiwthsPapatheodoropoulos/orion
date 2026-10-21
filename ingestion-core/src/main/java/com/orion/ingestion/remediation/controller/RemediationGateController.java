@@ -23,6 +23,12 @@ import org.springframework.web.bind.annotation.*;
 import java.security.Principal;
 import java.util.List;
 import java.util.Map;
+import com.orion.ingestion.auth.InternalSecretVerifier;
+import com.orion.ingestion.config.AnomalyProperties;
+import com.orion.ingestion.config.PolicyProperties;
+import com.orion.ingestion.config.RuntimeSettings;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 
 @Tag(name = "Remediation Gate", description = "Autonomous & Human-in-the-Loop Remediation Gate with Hash-Chained Audit Ledger")
 @RestController
@@ -33,10 +39,10 @@ public class RemediationGateController {
     private final RemediationService remediationService;
     private final RemediationActionRepository actionRepo;
     private final RemediationLedger ledger;
-    private final com.orion.ingestion.config.RuntimeSettings settings;
-    private final com.orion.ingestion.config.AnomalyProperties anomalyProps;
+    private final RuntimeSettings settings;
+    private final AnomalyProperties anomalyProps;
 
-    private final com.orion.ingestion.auth.InternalSecretVerifier internalSecret;
+    private final InternalSecretVerifier internalSecret;
 
     @Operation(summary = "Propose a remediation action (Internal API called by RCA Worker)")
     @PostMapping("/internal/propose")
@@ -120,7 +126,7 @@ public class RemediationGateController {
 
     @Operation(summary = "Active remediation policy (read-only)")
     @GetMapping("/policy")
-    public ResponseEntity<com.orion.ingestion.config.PolicyProperties> policy() {
+    public ResponseEntity<PolicyProperties> policy() {
         return ResponseEntity.ok(settings.policy());
     }
 
@@ -144,8 +150,8 @@ public class RemediationGateController {
         if (incidentId != null && !incidentId.isBlank()) {
             return ResponseEntity.ok(actionRepo.findByIncidentIdOrderByCreatedAtDesc(incidentId));
         }
-        var page = org.springframework.data.domain.PageRequest.of(0, Math.max(1, Math.min(limit, 500)),
-                org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.DESC, "createdAt"));
+        var page = PageRequest.of(0, Math.max(1, Math.min(limit, 500)),
+                Sort.by(Sort.Direction.DESC, "createdAt"));
         return ResponseEntity.ok(actionRepo.findAll(page).getContent());
     }
 }

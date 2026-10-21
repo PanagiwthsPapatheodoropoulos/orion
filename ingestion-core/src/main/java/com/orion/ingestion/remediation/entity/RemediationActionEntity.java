@@ -22,8 +22,7 @@ public class RemediationActionEntity {
 
     @Version
     @Column(name = "version", nullable = false)
-    @Builder.Default
-    private Long version = 0L; // Optimistic locking for multi-replica concurrency control
+    private Long version; // null until the first persist, so Spring Data calls persist() instead of merge()
 
     @Column(name = "incident_id", nullable = false, length = 64)
     private String incidentId;

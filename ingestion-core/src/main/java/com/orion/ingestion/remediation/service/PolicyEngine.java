@@ -11,6 +11,7 @@ import org.springframework.stereotype.Service;
 
 import java.util.Map;
 import java.util.function.Supplier;
+import java.util.List;
 
 @Slf4j
 @Service
@@ -70,7 +71,7 @@ public class PolicyEngine {
     }
 
     /** Case-insensitive: "delete_volume" in an env list must still block DELETE_VOLUME. */
-    private static boolean in(java.util.List<String> list, String value) {
+    private static boolean in(List<String> list, String value) {
         return list != null && list.stream().anyMatch(x -> x != null && x.trim().equalsIgnoreCase(value));
     }
 

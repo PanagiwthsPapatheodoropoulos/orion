@@ -20,6 +20,9 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.Map;
+import com.orion.ingestion.remediation.service.RemediationLedger;
+import com.orion.ingestion.remediation.service.RemediationService;
+import java.util.HashMap;
 
 @Slf4j
 @Component
@@ -30,7 +33,7 @@ public class RemediationEvents {
     private final TopicArnResolver topicArnResolver;
     private final StringRedisTemplate redis;
     private final ObjectMapper mapper;
-    private final com.orion.ingestion.remediation.service.RemediationService remediationService;
+    private final RemediationService remediationService;
 
     @Value("${orion.remediation.signing-key:${orion.jwt.secret}}")
     private String signingKey;
@@ -76,7 +79,7 @@ public class RemediationEvents {
     static String canonical(ActionDispatchedEvent e, String paramsJson) {
         return String.join("|", e.actionId(), e.incidentId(), e.serviceName(), e.actionType().name(),
                 String.valueOf(e.issuedAtEpochSec()), String.valueOf(e.expiresAtEpochSec()),
-                com.orion.ingestion.remediation.service.RemediationLedger.sha256(paramsJson));
+                RemediationLedger.sha256(paramsJson));
     }
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
@@ -86,7 +89,7 @@ public class RemediationEvents {
 
     private void broadcastWs(String status, String actionId, String incidentId, String service, String action, String diff) {
         try {
-            Map<String, Object> payload = new java.util.HashMap<>();
+            Map<String, Object> payload = new HashMap<>();
             payload.put("type", "REMEDIATION_EVENT");
             payload.put("status", status);
             payload.put("action_id", actionId);

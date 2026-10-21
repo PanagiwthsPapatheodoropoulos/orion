@@ -33,6 +33,9 @@ class RemediationLedgerIntegrationTest {
         r.add("spring.flyway.url", pg::getJdbcUrl);
         r.add("spring.flyway.user", pg::getUsername);
         r.add("spring.flyway.password", pg::getPassword);
+        // the ledger table and its triggers exist only in the migrations: run them, and validate like production does
+        r.add("spring.flyway.enabled", () -> "true");
+        r.add("spring.jpa.hibernate.ddl-auto", () -> "validate");
     }
 
     @Autowired

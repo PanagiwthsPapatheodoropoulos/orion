@@ -3,13 +3,16 @@ package com.orion.ingestion.config;
 import jakarta.annotation.PostConstruct;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 
 @Configuration
 public class EnvValidationConfig {
 
     @Value("${orion.jwt.secret}") private String jwtSecret;
     @Value("${orion.internal.shared-secret}") private String sharedSecret;
-    @org.springframework.beans.factory.annotation.Autowired private org.springframework.core.env.Environment env;
+    @Autowired private Environment env;
     @Value("${orion.oauth2.enabled:false}") private boolean oauth2Enabled;
     @Value("${orion.oauth2.worker-client-secret:}") private String workerSecret;
     @Value("${orion.remediation.signing-key:}") private String signingKey;
@@ -22,7 +25,7 @@ public class EnvValidationConfig {
 
     @PostConstruct
     public void validateSecrets() {
-        if (!env.acceptsProfiles(org.springframework.core.env.Profiles.of("dev", "test"))) {
+        if (!env.acceptsProfiles(Profiles.of("dev", "test"))) {
             if (weak(jwtSecret)) {
                 throw new IllegalStateException("CRITICAL SECURITY ERROR: ORION_JWT_SECRET is invalid or using default value in non-dev profile!");
             }

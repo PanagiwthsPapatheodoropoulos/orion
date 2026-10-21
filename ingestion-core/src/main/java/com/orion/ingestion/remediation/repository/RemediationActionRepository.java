@@ -12,6 +12,7 @@ import org.springframework.stereotype.Repository;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import com.orion.ingestion.remediation.enums.RemediationState;
 
 @Repository
 public interface RemediationActionRepository extends JpaRepository<RemediationActionEntity, String> {
@@ -31,7 +32,7 @@ public interface RemediationActionRepository extends JpaRepository<RemediationAc
                                 @Param("excludeId") String excludeId,
                                 @Param("now") Instant now);
 
-    List<RemediationActionEntity> findByStateAndExpiresAtBefore(com.orion.ingestion.remediation.enums.RemediationState state, Instant cutoff);
+    List<RemediationActionEntity> findByStateAndExpiresAtBefore(RemediationState state, Instant cutoff);
 
-    List<RemediationActionEntity> findByStateAndUpdatedAtBefore(com.orion.ingestion.remediation.enums.RemediationState state, Instant cutoff);
+    List<RemediationActionEntity> findByStateAndUpdatedAtBefore(RemediationState state, Instant cutoff);
 }

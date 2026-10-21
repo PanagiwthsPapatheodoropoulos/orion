@@ -11,6 +11,6 @@ public record PolicyProperties(
         @DefaultValue("RESTART_CONTAINER,INCREASE_MEMORY_LIMIT") List<String> autoApprovedActions,
         @DefaultValue("SCALE_REPLICAS,FLUSH_CONNECTION_POOL") List<String> requireApprovalActions,
         @DefaultValue("DELETE_VOLUME") List<String> blockedActions,
-        @DefaultValue("payment-service,billing-service,auth-service") List<String> protectedServices,
+        @DefaultValue("") List<String> protectedServices,
         @DefaultValue("2048") int maxMemoryLimitMb,
         @DefaultValue("20") int maxMemoryIncreasePercent) {}
