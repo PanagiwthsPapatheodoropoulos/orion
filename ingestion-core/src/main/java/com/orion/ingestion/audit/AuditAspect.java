@@ -12,6 +12,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
+import org.springframework.http.ResponseEntity;
 
 @Aspect
 @Component
@@ -31,15 +32,17 @@ public class AuditAspect {
         if (attrs instanceof ServletRequestAttributes sra) {
             req = sra.getRequest();
         }
-        String ip = ClientIpResolver.resolve(req); // Bug 17 fix: ClientIpResolver
+        String ip = ClientIpResolver.resolve(req);
         String target = (req != null) ? req.getRequestURI() : joinPoint.getTarget().toString();
 
         try {
             Object result = joinPoint.proceed();
-            asyncAuditService.recordAuditAsync(principal, action, truncate(target, 200), "SUCCESS", ip);
+            String outcome = result instanceof ResponseEntity<?> re && re.getStatusCode().isError()
+                    ? "FAILURE: HTTP " + re.getStatusCode().value() : "SUCCESS";
+            asyncAuditService.recordAuditAsync(principal, action, truncate(target, 200), outcome, ip);
             return result;
         } catch (Throwable t) {
-            // truncation: ένα σφάλμα στο audit insert δεν καλύπτει ποτέ το πραγματικό runtime exception
+            // Audit persistence errors must never mask the underlying runtime exception.
             asyncAuditService.recordAuditAsync(principal, action, truncate(target, 200), truncate("FAILURE: " + t.getMessage(), 490), ip);
             throw t;
         }
