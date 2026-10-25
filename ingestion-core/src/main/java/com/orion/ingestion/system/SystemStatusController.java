@@ -10,6 +10,18 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.util.HashMap;
 import java.util.Map;
+import com.orion.ingestion.ws.IncidentWebSocketHandler;
+import jakarta.annotation.PostConstruct;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.redis.core.RedisCallback;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
+import java.util.LinkedHashMap;
+import java.util.Properties;
 
 @Tag(name = "System", description = "Pipeline freshness")
 @RestController
@@ -18,31 +30,49 @@ import java.util.Map;
 public class SystemStatusController {
 
     private final StringRedisTemplate redis;
-    private final org.springframework.jdbc.core.JdbcTemplate jdbc;
-    private final software.amazon.awssdk.services.dynamodb.DynamoDbClient dynamo;
+    private final JdbcTemplate jdbc;
+    private final DynamoDbClient dynamo;
     private final io.micrometer.core.instrument.MeterRegistry meters;
+    private final IncidentWebSocketHandler ws;
 
-    @org.springframework.beans.factory.annotation.Value("${orion.aws.incidents-table-name:ActiveIncidents}")
+    @Value("${orion.aws.incidents-table-name:ActiveIncidents}")
     private String incidentsTable;
 
     private volatile Map<String, Boolean> dependencies = Map.of();
-    private final java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger> gauges =
-            new java.util.concurrent.ConcurrentHashMap<>();
+    private final AtomicLong evictedKeys = new AtomicLong();
+
+    @PostConstruct
+    void registerGauges() {
+        io.micrometer.core.instrument.Gauge.builder("orion_redis_evicted_keys", evictedKeys,
+                AtomicLong::get).register(meters);
+    }
+    private final ConcurrentHashMap<String, AtomicInteger> gauges =
+            new ConcurrentHashMap<>();
 
     /** Probed in the background so a dead dependency can never stall the status endpoint. */
-    @org.springframework.scheduling.annotation.Scheduled(fixedDelay = 15_000, initialDelay = 3_000)
+    @Scheduled(fixedDelay = 15_000, initialDelay = 3_000)
     public void probe() {
-        Map<String, Boolean> next = new java.util.LinkedHashMap<>();
+        Map<String, Boolean> next = new LinkedHashMap<>();
         next.put("redis", ok(() -> redis.opsForValue().get(MetricsKeys.LAST_SPAN_KEY)));
         next.put("postgres", ok(() -> jdbc.queryForObject("SELECT 1", Integer.class)));
         next.put("dynamodb", ok(() -> dynamo.describeTable(b -> b.tableName(incidentsTable))));
         next.forEach((name, up) -> gauges.computeIfAbsent(name, n -> {
-            var v = new java.util.concurrent.atomic.AtomicInteger(1);
-            io.micrometer.core.instrument.Gauge.builder("orion_dependency_up", v, java.util.concurrent.atomic.AtomicInteger::get)
+            var v = new AtomicInteger(1);
+            io.micrometer.core.instrument.Gauge.builder("orion_dependency_up", v, AtomicInteger::get)
                     .tag("dependency", n).register(meters);
             return v;
         }).set(up ? 1 : 0));
+        Map<String, Boolean> before = dependencies;
         dependencies = Map.copyOf(next);
+        if (!before.equals(dependencies)) ws.broadcastIncident("{\"type\":\"SYSTEM_EVENT\"}");   // a dependency went down or came back
+        try {
+            Properties st = redis.execute((RedisCallback<Properties>)
+                    c -> c.serverCommands().info("stats"));
+            String v = st == null ? null : st.getProperty("evicted_keys");
+            if (v != null) evictedKeys.set(Long.parseLong(v.trim()));
+        } catch (Exception ignored) {
+            // Redis down: the dependency gauge already says so
+        }
     }
 
     private static boolean ok(Runnable check) {

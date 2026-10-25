@@ -13,16 +13,29 @@ import org.springframework.web.socket.handler.TextWebSocketHandler;
 import java.io.IOException;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import com.orion.ingestion.auth.SessionValidator;
 
 @Slf4j
 @Component
 public class IncidentWebSocketHandler extends TextWebSocketHandler {
 
     private final Map<String, WebSocketSession> activeSessions = new ConcurrentHashMap<>();
+    private final SessionValidator sessions;
+
+    public IncidentWebSocketHandler(SessionValidator sessions) {
+        this.sessions = sessions;
+    }
+
+    /** No token = the local dev bypass. Otherwise the handshake token must still be valid (not expired, revoked, deleted, demoted). */
+    private boolean stillAuthorised(WebSocketSession session) {
+        Object token = session.getAttributes().get("token");
+        return token == null || sessions.validate(String.valueOf(token)).isPresent();
+    }
+    private static final String HEARTBEAT = "{\"type\":\"HEARTBEAT\"}";
 
     @Override
     public void afterConnectionEstablished(WebSocketSession session) {
-        // decorator: ένας αργός client δεν μπλοκάρει το broadcast προς τους υπόλοιπους
+        // Decorator ensures one slow client never blocks broadcast to other sessions
         activeSessions.put(session.getId(), new ConcurrentWebSocketSessionDecorator(session, 5_000, 512 * 1024));
         log.info("WebSocket client connected: {}", session.getId());
     }
@@ -49,16 +62,15 @@ public class IncidentWebSocketHandler extends TextWebSocketHandler {
     @Scheduled(fixedRate = 30000)
     public void sweepStaleSessions() {
         PingMessage ping = new PingMessage();
-        long now = System.currentTimeMillis();
         activeSessions.values().removeIf(session -> {
             if (!session.isOpen()) return true;
-            // the cookie that authorised the handshake is only valid until it expires
-            if (session.getAttributes().get("exp") instanceof Long exp && exp < now) {
+            if (!stillAuthorised(session)) {
                 try { session.close(CloseStatus.POLICY_VIOLATION); } catch (IOException ignored) { }
                 return true;
             }
             try {
                 session.sendMessage(ping);
+                session.sendMessage(new TextMessage(HEARTBEAT));   // a half-open socket never fires onclose: the browser watches for this
                 return false;
             } catch (Exception e) {
                 try { session.close(CloseStatus.GOING_AWAY); } catch (IOException ignored) {}

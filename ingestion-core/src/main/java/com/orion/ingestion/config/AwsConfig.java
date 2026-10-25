@@ -10,10 +10,12 @@ import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.sns.SnsClient;
 
 import java.net.URI;
+import software.amazon.awssdk.core.client.config.ClientOverrideConfiguration;
+import java.time.Duration;
 
 /**
- * Default credential chain: env (AWS_ACCESS_KEY_ID/SECRET) σε dev/Floci, IRSA/instance role σε πραγματικό AWS.
- * Το endpoint override είναι προαιρετικό (κενό = πραγματικό AWS).
+ * Default credential chain: env (AWS_ACCESS_KEY_ID/SECRET) in dev/Floci, IRSA/instance role in AWS.
+ * Endpoint override is optional (empty uses real AWS).
  */
 @Configuration
 public class AwsConfig {
@@ -24,9 +26,9 @@ public class AwsConfig {
 
     private <B extends AwsClientBuilder<B, C>, C> B configure(B builder) {
         builder.region(Region.of(region)).credentialsProvider(DefaultCredentialsProvider.create())
-                .overrideConfiguration(software.amazon.awssdk.core.client.config.ClientOverrideConfiguration.builder()
-                        .apiCallTimeout(java.time.Duration.ofSeconds(timeoutSeconds))
-                        .apiCallAttemptTimeout(java.time.Duration.ofSeconds(Math.max(1, timeoutSeconds / 3)))
+                .overrideConfiguration(ClientOverrideConfiguration.builder()
+                        .apiCallTimeout(Duration.ofSeconds(timeoutSeconds))
+                        .apiCallAttemptTimeout(Duration.ofSeconds(Math.max(1, timeoutSeconds / 3)))
                         .build());
         if (!endpointOverride.isBlank()) builder.endpointOverride(URI.create(endpointOverride));
         return builder;

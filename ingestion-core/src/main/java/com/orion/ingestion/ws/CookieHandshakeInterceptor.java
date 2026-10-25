@@ -1,7 +1,8 @@
 package com.orion.ingestion.ws;
 
+import com.orion.ingestion.auth.LocalBypass;
+import com.orion.ingestion.auth.SessionValidator;
 import com.orion.ingestion.auth.service.CookieService;
-import com.orion.ingestion.auth.service.JwtService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.server.ServerHttpRequest;
 import org.springframework.http.server.ServerHttpResponse;
@@ -16,9 +17,9 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class CookieHandshakeInterceptor implements HandshakeInterceptor {
 
-    private final JwtService jwtService;
+    private final SessionValidator sessions;
     private final CookieService cookieService;
-    private final com.orion.ingestion.auth.LocalBypass localBypass;
+    private final LocalBypass localBypass;
 
     @Override
     public boolean beforeHandshake(ServerHttpRequest request, ServerHttpResponse response,
@@ -27,16 +28,15 @@ public class CookieHandshakeInterceptor implements HandshakeInterceptor {
             var http = servletRequest.getServletRequest();
             var tokenOpt = cookieService.extractCookie(http, CookieService.ACCESS_COOKIE_NAME);
             if (tokenOpt.isPresent()) {
-                try {
-                    var claims = jwtService.validateAndExtractClaims(tokenOpt.get());
-                    if (jwtService.isRevoked(claims)) return false;
-                    attributes.put("username", claims.getSubject());
-                    if (claims.getExpiration() != null) attributes.put("exp", claims.getExpiration().getTime());
+                var session = sessions.validate(tokenOpt.get());   // same rules as the REST filter
+                if (session.isPresent()) {
+                    attributes.put("username", session.get().username());
+                    attributes.put("token", tokenOpt.get());       // re-validated by the sweep: expiry, role change, deletion
                     return true;
-                } catch (Exception ignored) {}
+                }
             }
             if (localBypass.allows(http)) {   // dev bypass: no cookie, no expiry
-                attributes.put("username", com.orion.ingestion.auth.LocalBypass.USER);
+                attributes.put("username", LocalBypass.USER);
                 return true;
             }
         }

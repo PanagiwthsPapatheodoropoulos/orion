@@ -8,6 +8,8 @@ import org.springframework.data.redis.connection.RedisSentinelConfiguration;
 import org.springframework.data.redis.connection.RedisStandaloneConfiguration;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.connection.lettuce.LettuceClientConfiguration;
+import java.time.Duration;
 
 @Configuration
 public class RedisConfig {
@@ -17,7 +19,7 @@ public class RedisConfig {
     @Value("${spring.data.redis.password:}") private String redisPassword;
     @Value("${spring.data.redis.sentinel.master:}") private String sentinelMaster;
     @Value("${spring.data.redis.sentinel.nodes:}") private String sentinelNodes;
-    @Value("${spring.data.redis.timeout:2000ms}") private java.time.Duration timeout;
+    @Value("${spring.data.redis.timeout:2000ms}") private Duration timeout;
 
     @Bean
     public RedisConnectionFactory redisConnectionFactory() {
@@ -37,8 +39,8 @@ public class RedisConfig {
     }
 
     /** A custom factory ignores spring.data.redis.timeout, so without this a dead Redis blocks threads for 60 s. */
-    private org.springframework.data.redis.connection.lettuce.LettuceClientConfiguration clientConfig() {
-        return org.springframework.data.redis.connection.lettuce.LettuceClientConfiguration.builder()
+    private LettuceClientConfiguration clientConfig() {
+        return LettuceClientConfiguration.builder()
                 .commandTimeout(timeout).build();
     }
 

@@ -14,6 +14,11 @@ import java.security.Principal;
 import java.util.*;
 import java.util.function.Function;
 import java.util.regex.Pattern;
+import com.orion.ingestion.common.NetGuard;
+import com.orion.ingestion.config.AnomalyProperties;
+import com.orion.ingestion.findings.FindingProperties;
+import org.springframework.beans.factory.annotation.Value;
+import java.net.UnknownHostException;
 
 @Tag(name = "Runtime Settings", description = "Admin-editable settings stored in the database (no restart needed)")
 @RestController
@@ -27,13 +32,13 @@ public class SettingsController {
 
     private final RuntimeSettings settings;
     private final FindingNotifier notifier;
-    private final com.orion.ingestion.findings.FindingProperties findingProps;
-    private final com.orion.ingestion.config.AnomalyProperties anomalyProps;
+    private final FindingProperties findingProps;
+    private final AnomalyProperties anomalyProps;
 
-    @org.springframework.beans.factory.annotation.Value("${orion.incidents.auto-resolve-quiet-seconds:600}")
+    @Value("${orion.incidents.auto-resolve-quiet-seconds:600}")
     private long quietSeconds;
 
-    @org.springframework.beans.factory.annotation.Value("${orion.remediation.max-auto-per-hour:3}")
+    @Value("${orion.remediation.max-auto-per-hour:3}")
     private int maxAutoDefault;
 
     private record Tunable(String field, String key, String label, long min, long max, String help) {}
@@ -48,8 +53,10 @@ public class SettingsController {
                     "A SELECT without WHERE/LIMIT is only flagged when it also takes longer than this."),
             new Tunable("nPlusOneMinRepeats", "findings.nPlusOneMinRepeats", "N+1: minimum repeats per request", 2, 1_000,
                     "The same query or HTTP call repeated at least this many times inside ONE request counts as N+1."),
-            new Tunable("autoResolveMinutes", "findings.autoResolveMinutes", "Auto-resolve trace findings after (min)", 1, 10_080,
-                    "A trace finding that has not been seen for this long closes itself."),
+            new Tunable("autoResolveMinutes", "findings.autoResolveMinutes", "Auto-ignore trace findings after (min)", 1, 10_080,
+                    "A trace finding that has not been seen for this long moves to Findings > Ignored (auto-ignored). It returns to Open if the problem comes back."),
+            new Tunable("infraAutoResolveMinutes", "findings.infraAutoResolveMinutes", "Auto-ignore infra findings after (min)", 1, 10_080,
+                    "Container, log and config findings that have not been seen for this long move to Findings > Ignored (auto-ignored). They return to Open if the problem comes back."),
             new Tunable("escalateHighAt", "findings.escalateHighAt", "Escalate to HIGH after N occurrences", 1, 1_000_000,
                     "Occurrence count at which a finding is raised to HIGH. Must stay below the CRITICAL value."),
             new Tunable("escalateCriticalAt", "findings.escalateCriticalAt", "Escalate to CRITICAL after N occurrences", 1, 1_000_000,
@@ -59,9 +66,11 @@ public class SettingsController {
             new Tunable("anomalyMinSamples", "anomaly.minSamples", "Minimum requests before an anomaly can fire", 1, 100_000,
                     "Minimum requests inside the window before error rate / p99 are trusted. Avoids alerts on 1 failure out of 2 calls."),
             new Tunable("incidentQuietSeconds", "incidents.quietSeconds", "Auto-resolve an incident after quiet for (s)", 30, 86_400,
-                    "An OPEN incident closes itself when its services have not breached a threshold for this long."),
+                    "An OPEN incident closes itself when its services have not breached a threshold for this long. It stays under Incidents > Auto-closed."),
             new Tunable("notifyMaxPerMinute", "notify.maxPerMinute", "Webhook notifications per minute (max)", 1, 600,
-                    "Webhook (Slack/Teams/Discord) messages per minute. Extra ones are skipped so a noisy app cannot flood the channel."));
+                    "Webhook (Slack/Teams/Discord) messages per minute. Extra ones are skipped so a noisy app cannot flood the channel."),
+            new Tunable("slowInteractionMs", "findings.slowInteractionMs", "Slow user action threshold (ms)", 100, 600_000,
+                    "A click or form submit in the browser that takes longer than this (until the UI has settled) becomes a Slow user action finding."));
 
     @GetMapping
     public Map<String, Object> get() {
@@ -153,7 +162,13 @@ public class SettingsController {
     @PostMapping("/notify/test")
     @Auditable
     public Map<String, Object> testNotify() {
-        if (notifier.webhookUrl().isBlank()) throw new IllegalArgumentException("No webhook is configured");
+        String hook = notifier.webhookUrl();
+        if (hook.isBlank()) throw new IllegalArgumentException("No webhook is configured");
+        try {   // the send itself is asynchronous: report an unreachable or blocked target here instead of silently
+            NetGuard.requirePublic(URI.create(hook).getHost());
+        } catch (Exception e) {
+            throw new IllegalArgumentException("ORION cannot send to this webhook: " + e.getMessage());
+        }
         notifier.notifyText("[ORION] Test notification: the webhook works.");
         return Map.of("sent", true);
     }
@@ -165,12 +180,14 @@ public class SettingsController {
             case "findings.unboundedQueryMs" -> findingProps.unboundedQueryMs();
             case "findings.nPlusOneMinRepeats" -> findingProps.nPlusOneMinRepeats();
             case "findings.autoResolveMinutes" -> findingProps.autoResolveMinutes();
+            case "findings.infraAutoResolveMinutes" -> findingProps.infraAutoResolveMinutes();
             case "findings.escalateHighAt" -> findingProps.escalateHighAt();
             case "findings.escalateCriticalAt" -> findingProps.escalateCriticalAt();
+            case "findings.slowInteractionMs" -> findingProps.slowInteractionMs();
             case "anomaly.cooldownSeconds" -> anomalyProps.cooldownSeconds();
             case "anomaly.minSamples" -> anomalyProps.minSamples();
             case "incidents.quietSeconds" -> quietSeconds;
-            default -> com.orion.ingestion.findings.service.FindingNotifier.DEFAULT_MAX_PER_MINUTE;
+            default -> FindingNotifier.DEFAULT_MAX_PER_MINUTE;
         };
     }
 
@@ -180,8 +197,10 @@ public class SettingsController {
     }
 
     private static String asInt(Object v, int min, int max) {
-        if (v instanceof Number n && n.doubleValue() == Math.rint(n.doubleValue()) && n.intValue() >= min && n.intValue() <= max) {
-            return String.valueOf(n.intValue());
+        if (v instanceof Number n) {
+            double d = n.doubleValue();
+            long l = n.longValue();   // never intValue(): 4294967297 would wrap to 1 and pass the range check
+            if (!Double.isNaN(d) && d == (double) l && l >= min && l <= max) return String.valueOf(l);
         }
         throw new IllegalArgumentException("expected a whole number between " + min + " and " + max);
     }
@@ -204,14 +223,11 @@ public class SettingsController {
         if (s.length() > 500 || u.getHost() == null || !("http".equals(u.getScheme()) || "https".equals(u.getScheme()))) {
             throw new IllegalArgumentException("expected an http(s) URL (max 500 chars)");
         }
-        try {   // SSRF guard: a webhook must not point at this host or the cloud metadata address
-            for (java.net.InetAddress a : java.net.InetAddress.getAllByName(u.getHost())) {
-                if (a.isLoopbackAddress() || a.isLinkLocalAddress() || a.isAnyLocalAddress()) {
-                    throw new IllegalArgumentException("webhook host must not be loopback or link-local");
-                }
-            }
-        } catch (java.net.UnknownHostException e) {
-            throw new IllegalArgumentException("webhook host does not resolve");
+        if (u.getUserInfo() != null) throw new IllegalArgumentException("credentials inside the URL are not allowed");
+        try {   // early feedback only: the send-time connection is checked again against the addresses it really uses
+            NetGuard.requirePublic(u.getHost());
+        } catch (UnknownHostException e) {
+            throw new IllegalArgumentException("webhook host does not resolve to a public address");
         }
         return s;
     }
