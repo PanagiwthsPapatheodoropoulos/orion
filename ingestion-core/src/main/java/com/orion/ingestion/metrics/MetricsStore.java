@@ -9,6 +9,7 @@ import org.springframework.data.redis.serializer.RedisSerializer;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -23,7 +24,7 @@ public class MetricsStore {
         this.props = props;
     }
 
-    /** Το RCA worker διαβάζει τα ίδια bucket bounds ώστε να υπολογίζει σωστά p99. */
+    /** RCA worker reads the same bucket bounds so p99 calculations match ingestion-core. */
     @PostConstruct
     void publishLatencyBounds() {
         try {
@@ -34,7 +35,7 @@ public class MetricsStore {
         }
     }
 
-    /** Ένα pipeline ανά batch (αντί για 5-6 round-trips ανά span). */
+    /** Sends one Redis pipeline per batch instead of multiple round-trips per span. */
     public void flush(BatchAggregate agg) {
         if (agg.isEmpty()) return;
         long minute = agg.nowMs() / 60_000;
@@ -58,6 +59,20 @@ public class MetricsStore {
             c.stringCommands().set(lastKey, ser.serialize(String.valueOf(agg.nowMs())));
             return null;
         });
+        graphDirty.set(true);
+    }
+
+    private final AtomicBoolean graphDirty = new AtomicBoolean();
+
+    /** Trailing push: the last batch of a burst is always announced, and never more than one event per 2 s. */
+    @Scheduled(fixedDelay = 2_000)
+    public void pushGraphChange() {
+        if (!graphDirty.getAndSet(false)) return;
+        try {
+            redis.convertAndSend("orion:events:topology", "{\"type\":\"TOPOLOGY_EVENT\"}");
+        } catch (Exception e) {
+            log.debug("Topology push skipped: {}", e.getMessage());
+        }
     }
 
     @Scheduled(fixedDelay = 60_000)
@@ -68,7 +83,7 @@ public class MetricsStore {
             redis.opsForZSet().removeRangeByScore(MetricsKeys.EDGES_ZSET, 0, cutoff);
             redis.opsForZSet().removeRangeByScore(MetricsKeys.ROUTES_ZSET, 0, System.currentTimeMillis() - 24 * 3_600_000d);
             redis.opsForZSet().removeRange(MetricsKeys.ROUTES_ZSET, 0, -2001);   // hard cap: the 2000 newest routes
-            // Bug 10 fix: επανεγγραφή latency bounds σε περίπτωση Redis restart
+            // Re-publish latency bounds in case Redis restarted
             publishLatencyBounds();
         } catch (Exception e) {
             log.warn("Topology prune failed: {}", e.getMessage());

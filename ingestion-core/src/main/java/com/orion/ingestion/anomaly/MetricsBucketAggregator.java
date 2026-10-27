@@ -10,12 +10,18 @@ public final class MetricsBucketAggregator {
     }
 
     public void add(String suffix, long v) {
+        if (suffix == null || suffix.isEmpty()) return;
         switch (suffix.charAt(0)) {
             case 'c' -> calls += v;
             case 'e' -> errors += v;
             case 'h' -> {
-                int i = Integer.parseInt(suffix.substring(1));
-                if (i < hist.length) hist[i] += v;
+                int i;
+                try {
+                    i = Integer.parseInt(suffix.substring(1));
+                } catch (NumberFormatException e) {
+                    return;
+                }
+                if (i >= 0 && i < hist.length) hist[i] += v;
             }
             default -> { }
         }

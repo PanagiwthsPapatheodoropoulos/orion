@@ -18,6 +18,11 @@ import java.time.Instant;
 import java.util.*;
 import java.util.function.LongFunction;
 import java.util.function.UnaryOperator;
+import com.orion.ingestion.config.RuntimeSettings;
+import com.orion.ingestion.mute.MuteService;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.redis.core.RedisCallback;
+import org.springframework.data.redis.serializer.RedisSerializer;
 
 @Slf4j
 @Service
@@ -33,8 +38,8 @@ public class SlidingWindowAnomalyDetector {
     private final AnomalyProperties props;
     private final long[] bounds;
 
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    private com.orion.ingestion.config.RuntimeSettings settings;
+    @Autowired(required = false)
+    private RuntimeSettings settings;
 
     public SlidingWindowAnomalyDetector(StringRedisTemplate redis, SnsAlertPublisher alertPublisher,
                                         ThresholdConfigService thresholdConfig, AnomalyProperties props) {
@@ -89,7 +94,7 @@ public class SlidingWindowAnomalyDetector {
                 redis.opsForValue().set(ACTIVE_PREFIX + name, "1",
                         Duration.ofMillis(Math.max(90_000L, props.evaluationIntervalMs() * 3)));
             }
-            if (com.orion.ingestion.mute.MuteService.isMuted(redis, name)) continue;   // maintenance window
+            if (MuteService.isMuted(redis, name)) continue;   // maintenance window
             if (errorBreach && tryAcquireCooldown(name, AnomalyType.ERROR_RATE)) {
                 log.warn("Anomaly (error-rate): {} rate={} threshold={}", name, errorRate, t.errorRateThreshold());
                 alertPublisher.publishAnomaly(new ErrorRateExceeded(
@@ -105,9 +110,9 @@ public class SlidingWindowAnomalyDetector {
 
     private List<Map<String, MetricsBucketAggregator>> loadPipelined(LongFunction<String> keyFn, long currentMinute, UnaryOperator<String> nameMapper) {
         int window = props.maxWindowBuckets();
-        org.springframework.data.redis.serializer.RedisSerializer<String> ser = redis.getStringSerializer();
+        RedisSerializer<String> ser = redis.getStringSerializer();
 
-        List<Object> rawResults = redis.executePipelined((org.springframework.data.redis.core.RedisCallback<Object>) connection -> {
+        List<Object> rawResults = redis.executePipelined((RedisCallback<Object>) connection -> {
             for (int i = 0; i < window; i++) {
                 byte[] key = ser.serialize(keyFn.apply(currentMinute - i));
                 connection.hashCommands().hGetAll(key);
@@ -125,8 +130,15 @@ public class SlidingWindowAnomalyDetector {
                     if (field == null || value == null) return;
                     int p = field.lastIndexOf('|');
                     if (p < 0) return;
+                    long parsed;
+                    try {
+                        parsed = Long.parseLong(value);
+                    } catch (NumberFormatException corrupt) {
+                        log.debug("Skipping a corrupt metrics field {}", field);   // one bad value must not abort the whole sweep
+                        return;
+                    }
                     m.computeIfAbsent(nameMapper.apply(field.substring(0, p)), k -> new MetricsBucketAggregator(bounds.length + 1))
-                            .add(field.substring(p + 1), Long.parseLong(value));
+                            .add(field.substring(p + 1), parsed);
                 });
             }
             out.add(m);

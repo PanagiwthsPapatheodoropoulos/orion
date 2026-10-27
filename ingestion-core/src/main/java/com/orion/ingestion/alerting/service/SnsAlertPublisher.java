@@ -21,6 +21,7 @@ import software.amazon.awssdk.services.sns.model.PublishRequest;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
+import org.springframework.scheduling.annotation.Scheduled;
 
 @Slf4j
 @Service
@@ -97,6 +98,7 @@ public class SnsAlertPublisher {
     }
 
     public void snsFallback(AnomalyEvent event, Throwable t) {
+        alertFailures.increment();   // also counts alerts rejected by an OPEN breaker, so the delivery alert fires
         log.error("SNS Alert Publisher circuit breaker fallback for service {}: {}", event.serviceName(), t.getMessage());
         try {
             Map<String, Object> payload = Map.of(
@@ -121,7 +123,7 @@ public class SnsAlertPublisher {
         return topicArnCache.get(topicName, k -> snsClient.createTopic(b -> b.name(k)).topicArn());
     }
 
-    @org.springframework.scheduling.annotation.Scheduled(fixedDelayString = "${orion.alerting.dlq-drain-interval-ms:30000}")
+    @Scheduled(fixedDelayString = "${orion.alerting.dlq-drain-interval-ms:30000}")
     public void drainDlq() {
         String item;
         while ((item = redis.opsForList().leftPop("orion:dlq:anomalies")) != null) {

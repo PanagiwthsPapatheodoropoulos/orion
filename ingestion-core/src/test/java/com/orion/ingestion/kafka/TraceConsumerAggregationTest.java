@@ -37,10 +37,10 @@ class TraceConsumerAggregationTest {
 
         long n = consumer.aggregate(request(span(2, 2, List.of()), span(3, 1, peer), span(1, 1, List.of())), agg);
 
-        assertThat(n).isEqualTo(3);                                        // και τα 3 spans μετρήθηκαν ως ingested
-        assertThat(agg.svc()).containsEntry("checkout|c", 1L)              // μόνο το SERVER είναι "call"
+        assertThat(n).isEqualTo(3);                                        // all 3 spans counted as ingested
+        assertThat(agg.svc()).containsEntry("checkout|c", 1L)              // only SERVER spans count as service calls
                 .containsEntry("checkout|e", 1L);
-        assertThat(agg.edge()).containsEntry("checkout->payment|c", 1L);   // το CLIENT έγινε edge
-        assertThat(agg.edges()).containsExactly("checkout->payment");      // το INTERNAL αγνοήθηκε
+        assertThat(agg.edge()).containsEntry("checkout->payment|c", 1L);   // CLIENT span emitted edge
+        assertThat(agg.edges()).containsExactly("checkout->payment");      // INTERNAL span ignored
     }
 }

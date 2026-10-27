@@ -13,8 +13,15 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import com.orion.ingestion.findings.analysis.TraceAnalyzer;
+import com.orion.ingestion.metrics.PeerAliases;
+import com.orion.ingestion.otlp.model.Span;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.kafka.core.KafkaTemplate;
 
 @Slf4j
 @Component
@@ -29,17 +36,17 @@ public class TraceConsumer {
     private final Counter spansCounter;
     private final Counter parseErrors;
 
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    private com.orion.ingestion.findings.analysis.TraceAnalyzer traceAnalyzer;
+    @Autowired(required = false)
+    private TraceAnalyzer traceAnalyzer;
 
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    private org.springframework.kafka.core.KafkaTemplate<Object, Object> dltTemplate;
+    @Autowired(required = false)
+    private KafkaTemplate<Object, Object> dltTemplate;
 
-    @org.springframework.beans.factory.annotation.Value("${orion.kafka.traces-topic:otel.traces}")
+    @Value("${orion.kafka.traces-topic:otel.traces}")
     private String tracesTopic;
 
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    private com.orion.ingestion.metrics.PeerAliases peerAliases;
+    @Autowired(required = false)
+    private PeerAliases peerAliases;
 
     public TraceConsumer(OtlpJsonParser parser, MetricsStore store,
                          AnomalyProperties anomalyProps, MeterRegistry registry) {
@@ -58,25 +65,35 @@ public class TraceConsumer {
     public void consumeBatch(List<String> records) {
         BatchAggregate agg = new BatchAggregate(System.currentTimeMillis(), anomalyProps.latencyBucketsMs());
         long spans = 0;
+        List<ExportTraceServiceRequest> parsed = new ArrayList<>(records.size());
+        List<String> corrupt = new ArrayList<>();
         for (String record : records) {
             try {
                 ExportTraceServiceRequest req = parser.parse(record);
                 spans += aggregate(req, agg);
-                if (traceAnalyzer != null) {
-                    try {
-                        traceAnalyzer.accept(req);
-                    } catch (Exception ex) {
-                        log.debug("Trace analysis skipped: {}", ex.getMessage());
-                    }
-                }
+                parsed.add(req);
             } catch (Exception e) {
-                parseErrors.increment();
-                log.warn("Corrupt trace message parked in DLT: {}", e.getMessage());
-                parkInDlt(record);
+                corrupt.add(record);
             }
         }
-        store.flush(agg);              // αν πετάξει, το DefaultErrorHandler κάνει retry το batch
+        store.flush(agg);   // if this throws, the error handler retries the whole batch: nothing below has run yet
         spansCounter.increment(spans);
+
+        // side effects only after the batch is safely stored, so a retry can never repeat them
+        for (String record : corrupt) {
+            parseErrors.increment();
+            log.warn("Corrupt trace message parked in DLT");
+            parkInDlt(record);
+        }
+        if (traceAnalyzer != null) {
+            for (ExportTraceServiceRequest req : parsed) {
+                try {
+                    traceAnalyzer.accept(req);
+                } catch (Exception ex) {
+                    log.debug("Trace analysis skipped: {}", ex.getMessage());
+                }
+            }
+        }
     }
 
     private void parkInDlt(String record) {
@@ -118,7 +135,7 @@ public class TraceConsumer {
                             if (peer != null && peerAliases != null) peer = peerAliases.resolve(peer);
                             if (peer != null && !peer.equals(service)) agg.addOutbound(service, peer, latencyMs, error);
                         }
-                        default -> { /* INTERNAL: αγνοείται */ }
+                        default -> { /* INTERNAL spans ignored */ }
                     }
                 }
             }
@@ -136,7 +153,7 @@ public class TraceConsumer {
     }
 
     /** Only the templated route ("/orders/{id}"): raw URLs would be unbounded cardinality. */
-    private static String routeOf(com.orion.ingestion.otlp.model.Span span) {
+    private static String routeOf(Span span) {
         if (span.attributes() == null) return null;
         for (var kv : span.attributes()) {
             if (kv.value() == null || kv.value().stringValue() == null) continue;

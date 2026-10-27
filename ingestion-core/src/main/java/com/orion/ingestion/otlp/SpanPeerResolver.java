@@ -5,6 +5,9 @@ import com.orion.ingestion.otlp.model.KeyValue;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.net.URI;
+import java.util.Locale;
+import java.util.Set;
 
 public final class SpanPeerResolver {
     private SpanPeerResolver() {}
@@ -25,20 +28,20 @@ public final class SpanPeerResolver {
         String url = firstNonNull(m.get("url.full"), m.get("http.url"));
         String host = firstNonNull(m.get("server.address"), m.get("net.peer.name"), m.get("net.sock.peer.addr"), uriPart(url, true));
         // several local apps all say "localhost": the port is what tells them apart
-        if (host != null && LOOPBACK.contains(host.toLowerCase(java.util.Locale.ROOT))) {
+        if (host != null && LOOPBACK.contains(host.toLowerCase(Locale.ROOT))) {
             String port = firstNonNull(m.get("server.port"), m.get("net.peer.port"), uriPart(url, false));
             if (port != null) return host + ":" + port;
         }
         return host;
     }
 
-    private static final java.util.Set<String> LOOPBACK =
-            java.util.Set.of("localhost", "127.0.0.1", "::1", "[::1]", "host.docker.internal");
+    private static final Set<String> LOOPBACK =
+            Set.of("localhost", "127.0.0.1", "::1", "[::1]", "host.docker.internal");
 
     private static String uriPart(String url, boolean host) {
         if (url == null) return null;
         try {
-            java.net.URI u = java.net.URI.create(url.trim());
+            URI u = URI.create(url.trim());
             if (host) return u.getHost();
             return u.getPort() < 0 ? null : String.valueOf(u.getPort());
         } catch (IllegalArgumentException e) {

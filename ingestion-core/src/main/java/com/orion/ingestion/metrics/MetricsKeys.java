@@ -12,4 +12,6 @@ public final class MetricsKeys {
     public static final String LAST_SPAN_KEY = "orion:last-span-ms";
     public static String svcBucket(long minute) { return "orion:m:" + minute + ":svc"; }
     public static String edgeBucket(long minute) { return "orion:m:" + minute + ":edge"; }
+    /** hash: service (or external peer) -> number of traces where the error ORIGINATED there */
+    public static String originBucket(long minute) { return "orion:m:" + minute + ":origin"; }
 }
