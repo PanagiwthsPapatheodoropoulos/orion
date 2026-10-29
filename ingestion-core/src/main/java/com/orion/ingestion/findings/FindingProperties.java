@@ -6,11 +6,11 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 @ConfigurationProperties(prefix = "orion.findings")
 public record FindingProperties(
         @DefaultValue("true") boolean enabled,
-        @DefaultValue("8") int quietPeriodSeconds,
+        @DefaultValue("12") int quietPeriodSeconds,
         @DefaultValue("3000") int maxSpansPerTrace,
         @DefaultValue("20000") int maxBufferedTraces,
         @DefaultValue("30") int autoResolveMinutes,
-        @DefaultValue("5") int infraAutoResolveMinutes,
+        @DefaultValue("15") int infraAutoResolveMinutes,
         @DefaultValue("5") int nPlusOneMinRepeats,
         @DefaultValue("500") long slowQueryMs,
         @DefaultValue("1000") long slowEndpointMs,
@@ -23,4 +23,5 @@ public record FindingProperties(
         @DefaultValue("150") long unboundedQueryMs,
         @DefaultValue("20") long sequentialMinCallMs,
         @DefaultValue("50") int escalateHighAt,
-        @DefaultValue("500") int escalateCriticalAt) {}
+        @DefaultValue("500") int escalateCriticalAt,
+        @DefaultValue("1000") long slowInteractionMs) {}

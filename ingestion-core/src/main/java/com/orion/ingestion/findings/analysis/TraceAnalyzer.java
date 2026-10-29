@@ -16,6 +16,17 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
+import com.orion.ingestion.findings.enums.FindingType;
+import com.orion.ingestion.metrics.OriginCounter;
+import com.orion.ingestion.metrics.PeerAliases;
+import jakarta.annotation.PreDestroy;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import java.util.HashSet;
+import java.util.Set;
 
 /**
  * Buffers spans per trace id until the trace has been quiet for a few seconds, then runs all detectors on it.
@@ -28,31 +39,42 @@ public class TraceAnalyzer {
     private final FindingProperties props;
     private final List<Detector> detectors;
     private final FindingAggregator aggregator;
-    private final org.springframework.data.redis.core.StringRedisTemplate redis;
+    private final StringRedisTemplate redis;
     private final com.fasterxml.jackson.databind.ObjectMapper mapper;
     private final Cache<String, TraceBuffer> buffers;
     private final AtomicLong bufferedSpans = new AtomicLong();
     /** Detectors run here, never on the Kafka consumer thread. */
-    private final java.util.concurrent.ExecutorService analysisPool = java.util.concurrent.Executors.newFixedThreadPool(
+    private final ExecutorService analysisPool = Executors.newFixedThreadPool(
             Math.max(2, Runtime.getRuntime().availableProcessors() / 2), r -> {
                 Thread t = new Thread(r, "orion-trace-analysis");
                 t.setDaemon(true);
                 return t;
             });
 
-    @jakarta.annotation.PreDestroy
+    @PreDestroy
     void shutdown() {
         analysisPool.shutdown();
     }
 
     private final io.micrometer.core.instrument.Counter dropped;
+    private final io.micrometer.core.instrument.Counter evictedIncomplete;
 
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    private com.orion.ingestion.metrics.PeerAliases peerAliases;
+    @Autowired(required = false)
+    private PeerAliases peerAliases;
+
+    @Autowired(required = false)
+    private OriginCounter originCounter;
+
+    @Value("${orion.findings.trace-keep-per-minute:120}")
+    private int traceKeepPerMinute;
+    @Value("${orion.findings.trace-keep-minutes:30}")
+    private int traceKeepMinutes;
+    @Value("${orion.findings.trace-max-rows:400}")
+    private int traceMaxRows;
 
     public TraceAnalyzer(FindingProperties props, List<Detector> detectors, FindingAggregator aggregator,
                          io.micrometer.core.instrument.MeterRegistry registry,
-                         org.springframework.data.redis.core.StringRedisTemplate redis,
+                         StringRedisTemplate redis,
                          com.fasterxml.jackson.databind.ObjectMapper mapper) {
         this.redis = redis;
         this.mapper = mapper;
@@ -60,12 +82,19 @@ public class TraceAnalyzer {
         this.detectors = detectors;
         this.aggregator = aggregator;
         this.dropped = registry.counter("orion.findings.spans.dropped");
+        this.evictedIncomplete = registry.counter("orion.findings.traces.evicted_incomplete");
         this.buffers = Caffeine.newBuilder()
                 .maximumSize(props.maxBufferedTraces())
                 .expireAfterAccess(Duration.ofSeconds(props.quietPeriodSeconds()))
                 .executor(analysisPool)
                 .removalListener((String id, TraceBuffer buf, RemovalCause cause) -> {
-                    if (buf != null && cause != RemovalCause.REPLACED && cause != RemovalCause.EXPLICIT) analyze(id, buf);
+                    if (buf == null || cause == RemovalCause.REPLACED || cause == RemovalCause.EXPLICIT) return;
+                    if (cause == RemovalCause.SIZE) {   // evicted while still receiving spans: detectors would see a partial trace
+                        evictedIncomplete.increment();
+                        bufferedSpans.addAndGet(-buf.snapshot().size());
+                        return;
+                    }
+                    analyze(id, buf);
                 })
                 .build();
     }
@@ -113,6 +142,7 @@ public class TraceAnalyzer {
                     List<Detection> found = d.detect(trace);
                     flagged |= !found.isEmpty();
                     aggregator.record(found);
+                    countOrigins(found);
                 } catch (Exception e) {
                     log.warn("Detector {} failed: {}", d.getClass().getSimpleName(), e.getMessage());
                 }
@@ -129,19 +159,30 @@ public class TraceAnalyzer {
             String budget = "orion:trace-budget:" + System.currentTimeMillis() / 60_000;
             Long n = redis.opsForValue().increment(budget);
             if (n != null && n == 1L) redis.expire(budget, Duration.ofMinutes(2));
-            if (n == null || n > 120 || trace.spans().isEmpty()) return;
+            if (n == null || n > traceKeepPerMinute || trace.spans().isEmpty()) return;
             long t0 = trace.spans().get(0).startNs();
             List<Map<String, Object>> rows = new ArrayList<>();
             for (SpanView s : trace.spans()) {
-                if (rows.size() >= 400) break;
+                if (rows.size() >= traceMaxRows) break;
                 rows.add(Normalizers.ev("id", s.spanId(), "parent", s.parentId(), "service", s.service(),
                         "name", Normalizers.shorten(s.name(), 120), "startMs", (s.startNs() - t0) / 1_000_000.0,
                         "durMs", s.durationMs(), "error", s.failed(),
-                        "detail", Normalizers.shorten(Objects.toString(SignatureAccess.of(s), ""), 200)));
+                        "detail", Normalizers.shorten(Objects.toString(SignatureAccess.of(s), Objects.toString(s.str("orion.ui.target"), "")), 200)));
             }
-            redis.opsForValue().set("orion:trace:" + trace.traceId(), mapper.writeValueAsString(rows), Duration.ofMinutes(30));
+            redis.opsForValue().set("orion:trace:" + trace.traceId(), mapper.writeValueAsString(rows), Duration.ofMinutes(traceKeepMinutes));
         } catch (Exception e) {
             log.debug("Trace not kept: {}", e.getMessage());
+        }
+    }
+
+    /** The service where an error starts. An uninstrumented peer (database, third-party API) owns the origin of a failing client call. */
+    private void countOrigins(List<Detection> found) {
+        if (originCounter == null) return;
+        for (Detection x : found) {
+            if (x.type() != FindingType.ERROR_ORIGIN) continue;
+            Object peer = x.evidence() == null ? null : x.evidence().get("peer");
+            String name = peer != null && !String.valueOf(peer).isBlank() ? String.valueOf(peer) : x.service();
+            originCounter.record(peerAliases != null ? peerAliases.resolve(name) : name);   // same naming as the topology edges
         }
     }
 
@@ -166,7 +207,7 @@ public class TraceAnalyzer {
 
     static final class TraceBuffer {
         private final List<SpanView> spans = new ArrayList<>();
-        private final java.util.Set<String> seen = new java.util.HashSet<>();
+        private final Set<String> seen = new HashSet<>();
         private boolean closed;
 
         synchronized boolean add(SpanView v, int max) {

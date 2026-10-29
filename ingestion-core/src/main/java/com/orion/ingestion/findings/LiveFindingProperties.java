@@ -30,9 +30,10 @@ public class LiveFindingProperties {
     public int autoResolveMinutes() { return num("autoResolveMinutes", base.autoResolveMinutes()); }
     public int escalateHighAt() { return num("escalateHighAt", base.escalateHighAt()); }
     public int escalateCriticalAt() { return num("escalateCriticalAt", base.escalateCriticalAt()); }
+    public long slowInteractionMs() { return num("slowInteractionMs", base.slowInteractionMs()); }
 
     // env-only
-    public int infraAutoResolveMinutes() { return base.infraAutoResolveMinutes(); }
+    public int infraAutoResolveMinutes() { return num("infraAutoResolveMinutes", base.infraAutoResolveMinutes()); }   // tunable in Settings
     public double dominantChildRatio() { return base.dominantChildRatio(); }
     public int sequentialMinCalls() { return base.sequentialMinCalls(); }
     public long sequentialMinTotalMs() { return base.sequentialMinTotalMs(); }

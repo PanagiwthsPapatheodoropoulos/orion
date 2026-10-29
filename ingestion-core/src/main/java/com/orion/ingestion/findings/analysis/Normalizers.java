@@ -3,6 +3,7 @@ package com.orion.ingestion.findings.analysis;
 import java.util.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import com.orion.ingestion.common.LogMasker;
 
 public final class Normalizers {
     private Normalizers() {}
@@ -33,27 +34,54 @@ public final class Normalizers {
             "context/", "database/", "io/", "os/", "encoding/", "fmt/", "time/");
     private static final List<String> RUST_LIB = List.of("/rustc/", "/.cargo/", "/cargo/registry/", ".rustup");
     private static final List<String> JAVA_LIB_PREFIXES = List.of("java.", "javax.", "jakarta.", "jdk.", "sun.", "com.sun.",
-            "org.springframework.", "org.apache.", "org.hibernate.", "com.zaxxer.", "io.opentelemetry.", "io.netty.", "reactor.");
+            "org.springframework.", "org.apache.", "org.hibernate.", "com.zaxxer.", "io.opentelemetry.", "io.netty.", "reactor.",
+            "org.postgresql.", "com.mysql.", "org.mariadb.", "oracle.jdbc.", "com.microsoft.sqlserver.", "org.h2.", "com.mongodb.",
+            "org.bson.", "redis.clients.", "io.lettuce.", "org.redisson.", "com.fasterxml.", "org.slf4j.", "ch.qos.logback.",
+            "org.aspectj.", "net.bytebuddy.", "org.eclipse.jetty.", "io.undertow.", "io.grpc.", "io.micrometer.", "okhttp3.",
+            "okio.", "software.amazon.", "com.amazonaws.", "kotlin.", "kotlinx.", "scala.");
+
+    /** Literals out, one line, no length cap: shared by the signature and by the WHERE-column detection. */
+    private static String stripLiterals(String raw) {
+        String s = SQL_STR.matcher(raw).replaceAll("?");
+        s = SQL_PARAM.matcher(s).replaceAll("?");
+        s = SQL_NUM.matcher(s).replaceAll("?");
+        s = SQL_IN.matcher(s).replaceAll("(?)");
+        return WS.matcher(s).replaceAll(" ");
+    }
 
     /** Replaces literals so identical statements share one signature (and no PII is stored). */
     public static String sql(String raw) {
         if (raw == null) return null;
-        String s = SQL_STR.matcher(raw.trim()).replaceAll("?");
-        s = SQL_PARAM.matcher(s).replaceAll("?");
-        s = SQL_NUM.matcher(s).replaceAll("?");
-        s = SQL_IN.matcher(s).replaceAll("(?)");
-        s = WS.matcher(s).replaceAll(" ");
+        String s = stripLiterals(raw.trim());
         return s.length() > 400 ? s.substring(0, 400) : s;
     }
 
     public static String url(String raw) {
         if (raw == null) return null;
         String u = raw;
+        String keys = "";
         int q = u.indexOf('?');
-        if (q >= 0) u = u.substring(0, q);
+        if (q >= 0) {
+            keys = queryKeys(u.substring(q + 1));
+            u = u.substring(0, q);
+        }
         u = u.replaceFirst("^[a-zA-Z][a-zA-Z0-9+.-]*://[^/]+", "");
         u = u.replaceAll("/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", "/{id}");
-        return u.replaceAll("/\\d+(?=/|$)", "/{id}");
+        u = u.replaceAll("/\\d+(?=/|$)", "/{id}");
+        return keys.isEmpty() ? u : u + "?" + keys;
+    }
+
+    /** Sorted, de-duplicated parameter NAMES, never values: ?op=A and ?op=B stay one call, ?op=A and ?page=1 do not. */
+    private static String queryKeys(String query) {
+        int hash = query.indexOf('#');
+        if (hash >= 0) query = query.substring(0, hash);
+        TreeSet<String> keys = new TreeSet<>();
+        for (String part : query.split("&")) {
+            int eq = part.indexOf('=');
+            String k = (eq >= 0 ? part.substring(0, eq) : part).trim();
+            if (!k.isEmpty() && !k.startsWith("<") && k.length() <= 40 && keys.size() < 8) keys.add(k);
+        }
+        return String.join("&", keys);
     }
 
     private static String ident(String id) {
@@ -61,15 +89,17 @@ public final class Normalizers {
         return c.contains(".") ? c.substring(c.lastIndexOf('.') + 1) : c;
     }
 
+    private static final Pattern FROM_FUNC = Pattern.compile("(?i)\\b(?:extract|trim|substring|overlay)\\s*\\([^()]*\\bfrom\\b[^()]*\\)");
+
     public static List<String> tables(String sql) {
         Set<String> out = new LinkedHashSet<>();
-        Matcher m = TABLE.matcher(sql);
+        Matcher m = TABLE.matcher(FROM_FUNC.matcher(sql).replaceAll("?"));
         while (m.find()) out.add(m.group(1).replace("\"", "").replace("`", ""));
         return new ArrayList<>(out);
     }
 
     public static List<String> whereColumns(String sql) {
-        Matcher w = WHERE.matcher(sql);
+        Matcher w = WHERE.matcher(stripLiterals(sql));
         if (!w.find()) return List.of();
         Set<String> cols = new LinkedHashSet<>();
         Matcher c = COL.matcher(w.group(1));
@@ -94,7 +124,7 @@ public final class Normalizers {
 
     public static String mask(String s, int max) {
         if (s == null) return null;
-        String m = com.orion.ingestion.common.LogMasker.mask(s);
+        String m = LogMasker.mask(s);
         m = LONG_NUM.matcher(m).replaceAll("<n>");
         m = TOKEN.matcher(m).replaceAll("<token>");
         return m.length() > max ? m.substring(0, max) + "..." : m;
@@ -106,49 +136,63 @@ public final class Normalizers {
         return mask(String.join("\n", Arrays.copyOf(parts, Math.min(lines, parts.length))), 900);
     }
 
-    /** First stack frame that belongs to application code, e.g. "OrderService.java:42 (com.shop.OrderService.load)". */
     public static String appFrame(String stack) {
-        if (stack == null) return null;
+        List<String> all = appFrames(stack, 1);
+        return all.isEmpty() ? null : all.get(0);
+    }
+
+    /** Every plausible application frame, best first. Which one really belongs to the project is decided later, by looking for its file. */
+    public static List<String> appFrames(String stack, int max) {
+        List<String> out = new ArrayList<>();
+        if (stack == null || max <= 0) return out;
         Matcher j = JAVA_FRAME.matcher(stack);
-        while (j.find()) {
+        while (out.size() < max && j.find()) {
             String cls = j.group(1);
-            if (JAVA_LIB_PREFIXES.stream().noneMatch(cls::startsWith)) return j.group(2) + ":" + j.group(3) + " (" + cls + ")";
+            if (JAVA_LIB_PREFIXES.stream().noneMatch(cls::startsWith)) out.add(j.group(2) + ":" + j.group(3) + " (" + cls + ")");
         }
-        String last = null;
+        List<String> py = new ArrayList<>();
         Matcher p = PY_FRAME.matcher(stack);
         while (p.find()) {
             if (!p.group(1).contains("site-packages") && !p.group(1).contains("/lib/python")) {
-                last = p.group(1) + ":" + p.group(2) + " (" + p.group(3) + ")";
+                py.add(p.group(1) + ":" + p.group(2) + " (" + p.group(3) + ")");
             }
         }
-        if (last != null) return last;
+        for (int i = py.size() - 1; i >= 0 && out.size() < max; i--) out.add(py.get(i));   // python prints the newest frame last
         Matcher r = RUST_FRAME.matcher(stack);
-        while (r.find()) {
-            if (RUST_LIB.stream().noneMatch(r.group(2)::contains)) return r.group(2) + ":" + r.group(3) + " (" + r.group(1) + ")";
+        while (out.size() < max && r.find()) {
+            if (RUST_LIB.stream().noneMatch(r.group(2)::contains)) out.add(r.group(2) + ":" + r.group(3) + " (" + r.group(1) + ")");
         }
         Matcher g = GO_FRAME.matcher(stack);
-        while (g.find()) {
+        while (out.size() < max && g.find()) {
             String file = g.group(1);
             boolean lib = GO_LIB.stream().anyMatch(file::contains) || GO_STD_PREFIX.stream().anyMatch(file::startsWith);
-            if (!lib) return file + ":" + g.group(2);
+            if (!lib) out.add(file + ":" + g.group(2));
         }
         Matcher c = DOTNET_FRAME.matcher(stack);
-        while (c.find()) {
+        while (out.size() < max && c.find()) {
             if (!c.group(1).startsWith("System.") && !c.group(1).startsWith("Microsoft.")) {
-                return c.group(2) + ":" + c.group(3) + " (" + c.group(1) + ")";
+                out.add(c.group(2) + ":" + c.group(3) + " (" + c.group(1) + ")");
             }
         }
         Matcher b = BROWSER_FRAME.matcher(stack);   // Vite dev server serves real source paths, e.g. /src/App.tsx
-        while (b.find()) {
+        while (out.size() < max && b.find()) {
             String path = b.group(1);
             if (path.contains("node_modules") || path.contains("/.vite/") || path.startsWith("/@") || path.startsWith("/assets/")) continue;
-            return path + ":" + b.group(2);
+            out.add(path + ":" + b.group(2));
         }
         Matcher n = NODE_FRAME.matcher(stack);
-        while (n.find()) {
-            if (!n.group(2).contains("node_modules")) return n.group(2) + ":" + n.group(3) + (n.group(1) != null ? " (" + n.group(1) + ")" : "");
+        while (out.size() < max && n.find()) {
+            if (!n.group(2).contains("node_modules")) out.add(n.group(2) + ":" + n.group(3) + (n.group(1) != null ? " (" + n.group(1) + ")" : ""));
         }
-        return null;
+        return out;
+    }
+
+    /** Evidence lists arrive as untyped JSON: a safe view as strings. */
+    public static List<String> strings(Object o) {
+        if (!(o instanceof List<?> l)) return List.of();
+        List<String> out = new ArrayList<>();
+        for (Object x : l) if (x != null) out.add(String.valueOf(x));
+        return out;
     }
 
     public static String shorten(String s, int max) {
