@@ -29,9 +29,9 @@ public class TimeoutDetector implements Detector {
                 }
             }
             Integer http = s.httpStatus();
-            boolean timeout = (exType != null && TIMEOUT.matcher(exType).find())
-                    || (msg != null && TIMEOUT.matcher(msg).find())
-                    || (http != null && (http == 408 || http == 504));
+            String text = s.errorText();
+            if (ConnectionErrorDetector.poolExhaustion(text)) continue;   // "HikariPool ... timeout" is a pool problem, reported once there
+            boolean timeout = TIMEOUT.matcher(text).find() || (http != null && (http == 408 || http == 504));
             if (!timeout) continue;
 
             String target = s.peer() != null ? s.peer() : s.name();

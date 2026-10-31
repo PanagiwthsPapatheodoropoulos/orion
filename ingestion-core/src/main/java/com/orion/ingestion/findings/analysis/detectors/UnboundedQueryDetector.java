@@ -7,14 +7,27 @@ import org.springframework.stereotype.Component;
 
 import java.util.*;
 import java.util.regex.Pattern;
+import com.orion.ingestion.findings.LiveFindingProperties;
 
 /** SELECT without WHERE/LIMIT that is already noticeably slow: it reads the whole table on every call. */
 @Component
 @lombok.RequiredArgsConstructor
 public class UnboundedQueryDetector implements Detector {
 
-    private final com.orion.ingestion.findings.LiveFindingProperties props;
-    private static final Pattern SELECT = Pattern.compile("(?is)^\\s*select\\b.+?\\bfrom\\b");
+    private final LiveFindingProperties props;
+    private static final Pattern SELECT = Pattern.compile("(?is)^\\s*(?:with\\b.*?\\)\\s*)?select\\b.+?\\bfrom\\b");
+
+    /** The statement with everything inside parentheses blanked: a WHERE / LIMIT inside a subquery or CTE must not bound the OUTER query. */
+    static String topLevel(String sql) {
+        StringBuilder sb = new StringBuilder(sql.length());
+        int depth = 0;
+        for (char c : sql.toCharArray()) {
+            if (c == '(') { if (depth++ == 0) sb.append('('); }
+            else if (c == ')') { if (depth > 0 && --depth == 0) sb.append(')'); }
+            else if (depth == 0) sb.append(c);
+        }
+        return sb.toString();
+    }
     private static final Pattern BOUNDED = Pattern.compile(
             "(?is)\\b(?:where|limit|group\\s+by|exists|fetch\\s+first)\\b|\\b(?:count|sum|avg|min|max)\\s*\\(|\\btop\\s+\\d+");
     private static final Pattern SYSTEM = Pattern.compile("(?i)information_schema|pg_catalog|sqlite_master|\\bdual\\b");
@@ -26,7 +39,7 @@ public class UnboundedQueryDetector implements Detector {
             String raw = s.dbStatement();
             if (raw == null || s.durationMs() < props.unboundedQueryMs()) continue;
             String norm = Normalizers.sql(raw);
-            if (!SELECT.matcher(norm).find() || BOUNDED.matcher(norm).find() || SYSTEM.matcher(norm).find()) continue;
+            if (!SELECT.matcher(norm).find() || BOUNDED.matcher(topLevel(norm)).find() || SYSTEM.matcher(norm).find()) continue;
             List<String> tables = Normalizers.tables(raw);
             if (tables.isEmpty()) continue;
             long ms = s.durationMs();

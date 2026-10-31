@@ -42,31 +42,48 @@ public class SilentFailureDetector implements Detector {
                             + ". The error is invisible to error-rate alerts.",
                     Normalizers.ev("exceptionType", type, "message", Normalizers.mask(Objects.toString(e.attrs().get("exception.message"), ""), 200),
                             "stack", Normalizers.stackHead(stack, 8), "codeLocation", Normalizers.appFrame(stack),
+                            "codeLocations", Normalizers.appFrames(stack, 5),
                             "spanName", s.name(), "httpStatus", http, "route", t.route(), "language", s.language()),
                     t.traceId(), 0));
         }
         return Optional.empty();
     }
 
+    private static final Set<String> CACHE_READS = Set.of("GET", "MGET", "HGET", "HGETALL", "HMGET", "EXISTS", "TTL", "LRANGE", "SMEMBERS", "ZRANGE");
+
+    private static boolean isRead(SpanView s) {
+        String stmt = s.dbStatement();
+        if (stmt != null) {
+            String first = stmt.stripLeading().split("\\s+", 2)[0].toUpperCase(Locale.ROOT);
+            return s.cacheCall() ? CACHE_READS.contains(first) : (first.equals("SELECT") || first.equals("WITH"));
+        }
+        return "GET".equalsIgnoreCase(s.httpMethod());
+    }
+
     private Optional<Detection> swallowedDependencyError(TraceView t, SpanView c, SpanView root) {
-        if (!c.isClient() || !c.failed()) return Optional.empty();
+        if (!c.isClient() || !c.failed() || c.browser()) return Optional.empty();   // a browser showing a toast / retry button is handling the error
         SpanView p = t.parent(c);
         if (p == null || p.failed() || (root != null && root.failed())) return Optional.empty();
         String sig = SignatureAccess.of(c);
-        boolean retriedOk = t.children(p).stream().anyMatch(x -> x != c && x.startNs() > c.startNs()
-                && !x.failed() && Objects.equals(SignatureAccess.of(x), sig));
+        boolean retriedOk = t.children(p).stream().anyMatch(x -> x != c && x.startNs() > c.startNs() && !x.failed()
+                && (Objects.equals(SignatureAccess.of(x), sig)
+                    || (isRead(c) && isRead(x))));   // cache miss -> DB, primary -> secondary: a fallback, not a swallowed error. Failed WRITES stay strict.
         if (retriedOk) return Optional.empty();
-        boolean db = c.dbStatement() != null;
+        boolean cache = c.cacheCall();
+        boolean db = c.dbStatement() != null && !cache;
         String what = sig != null ? sig : c.name();
         String exType = c.events().stream().filter(e -> "exception".equals(e.name()))
                 .map(e -> Objects.toString(e.attrs().get("exception.type"), null)).filter(Objects::nonNull).findFirst().orElse(null);
         return Optional.of(new Detection(FindingType.SILENT_FAILURE, c.service(),
                 Normalizers.shorten(what, 160) + " swallowed in " + p.name(),
                 db ? FindingSeverity.HIGH : FindingSeverity.MEDIUM,
-                "Failed " + (db ? "database write/read" : "dependency call") + " is swallowed in " + p.name(),
+                "Failed " + (cache ? "cache read/write" : db ? "database write/read" : "dependency call") + " is swallowed in " + p.name(),
                 "A call to " + (c.peer() != null ? c.peer() : c.name()) + " failed but '" + p.name()
-                        + "' caught it and the request still succeeded" + (db ? " - data may not have been saved." : "."),
-                Normalizers.ev("failedCall", Normalizers.shorten(what, 200), "peer", c.peer(), "db", db, "exceptionType", exType,
+                        + "' caught it and the request still succeeded"
+                        + (db ? " - data may not have been saved."
+                        : cache ? " - the cache is silently bypassed, so every request pays the full cost of the slow path." : "."),
+                Normalizers.ev("failedCall", Normalizers.shorten(what, 200), "peer", c.peer(), "db", db, "cache", cache,
+                        "tables", db ? Normalizers.tables(c.dbStatement()) : List.of(), "exceptionType", exType,
                         "httpStatus", c.httpStatus(), "caughtIn", p.name(), "rootRoute", t.route(),
                         "rootHttpStatus", root == null ? null : root.httpStatus(), "language", c.language()),
                 t.traceId(), c.durationMs()));

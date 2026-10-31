@@ -8,12 +8,13 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
 import java.util.*;
+import com.orion.ingestion.findings.LiveFindingProperties;
 
 /** Critical-path analysis: finds where the time of a slow request is actually spent. */
 @Component
 @RequiredArgsConstructor
 public class SlowEndpointDetector implements Detector {
-    private final com.orion.ingestion.findings.LiveFindingProperties props;
+    private final LiveFindingProperties props;
 
     @Override
     public List<Detection> detect(TraceView t) {
@@ -31,11 +32,14 @@ public class SlowEndpointDetector implements Detector {
                 // a downstream service span exists: that service owns the finding, not the caller
                 if (dom.isClient() && t.children(dom).stream().anyMatch(SpanView::isServer)) continue;
                 ms = dom.durationMs();
-                if (dom.dbStatement() != null) { kind = "db"; name = Normalizers.sql(dom.dbStatement()); }
+                if (dom.dbStatement() != null) { kind = dom.cacheCall() ? "cache" : "db"; name = Normalizers.sql(dom.dbStatement()); }
                 else if (dom.isClient()) { kind = "peer"; name = dom.peer() != null ? dom.peer() : dom.name(); }
                 else { kind = "internal"; name = dom.name(); }
             } else if (self >= props.dominantChildRatio() * dur) {
                 kind = "self"; name = "in-process work"; ms = self;
+            } else if (!kids.isEmpty()) {
+                // time is spread over several balanced steps: no single culprit, but the endpoint is still slow
+                kind = "distributed"; name = "several steps"; ms = Math.max(0, dur - self);
             } else {
                 continue;
             }
@@ -53,7 +57,9 @@ public class SlowEndpointDetector implements Detector {
                     route + " took " + dur + " ms; " + pct + "% (" + ms + " ms) is spent in " + describe(kind, name) + ".",
                     Normalizers.ev("route", route, "durationMs", dur, "selfMs", self, "bottleneckKind", kind,
                             "bottleneck", name, "bottleneckMs", ms, "breakdown", breakdown, "language", s.language(),
-                            "dbSystem", dom == null ? null : dom.dbSystem(), "codeLocation", dom == null ? null : dom.codeLocation()),
+                            "dbSystem", dom == null ? null : dom.dbSystem(), "codeLocation", dom == null ? null : dom.codeLocation(),
+                            "tables", dom != null && dom.dbStatement() != null ? Normalizers.tables(dom.dbStatement()) : List.of(),
+                            "whereColumns", dom != null && dom.dbStatement() != null ? Normalizers.whereColumns(dom.dbStatement()) : List.of()),
                     t.traceId(), dur));
         }
         return out;
@@ -62,8 +68,10 @@ public class SlowEndpointDetector implements Detector {
     private static String describe(String kind, String name) {
         return switch (kind) {
             case "db" -> "the database query " + Normalizers.shorten(name, 80);
+            case "cache" -> "the cache command " + Normalizers.shorten(name, 80);
             case "peer" -> "a call to " + name;
             case "internal" -> "internal step '" + name + "'";
+            case "distributed" -> "several dependent steps with no single dominant one (see the breakdown)";
             default -> "in-process work (CPU, blocking or serialization)";
         };
     }

@@ -16,6 +16,8 @@ public class ErrorOriginDetector implements Detector {
         List<Detection> out = new ArrayList<>();
         for (SpanView s : t.spans()) {
             if (!s.failed() || t.children(s).stream().anyMatch(SpanView::failed)) continue;
+            // browser errors have their own detector (FrontendDetector): reporting them here too doubled every JS error
+            if (s.browser() && ("js_error".equals(s.uiType()) || "asset_error".equals(s.uiType()))) continue;
             String exType = null, msg = null, stack = null;
             for (SpanView.EventView e : s.events()) {
                 if ("exception".equals(e.name())) {
@@ -29,7 +31,8 @@ public class ErrorOriginDetector implements Detector {
             String what = exType != null ? exType : (http != null ? "HTTP " + http : "error");
             String where = s.isClient() ? Objects.toString(SignatureAccess.of(s), s.name()) : s.routeName();
             Set<String> propagated = new LinkedHashSet<>();
-            for (SpanView a = t.parent(s); a != null; a = t.parent(a)) {
+            int guard = 0;
+            for (SpanView a = t.parent(s); a != null && guard++ < 100; a = t.parent(a)) {
                 if (a.failed() && !a.service().equals(s.service())) propagated.add(a.service());
             }
             List<String> chain = new ArrayList<>();   // root service first, failing service last
@@ -45,7 +48,8 @@ public class ErrorOriginDetector implements Detector {
                     Normalizers.ev("exceptionType", exType, "message", msg, "httpStatus", http, "peer", s.isClient() ? s.peer() : null,
                             "spanName", s.name(), "kind", s.isClient() ? "client" : "server", "propagatedTo", new ArrayList<>(propagated),
                             "callChain", chain,
-                            "codeLocation", Normalizers.appFrame(stack), "route", t.route(), "language", s.language()),
+                            "codeLocation", Normalizers.appFrame(stack), "codeLocations", Normalizers.appFrames(stack, 5),
+                            "route", t.route(), "language", s.language()),
                     t.traceId(), s.durationMs()));
         }
         return out;

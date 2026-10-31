@@ -8,11 +8,12 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
 import java.util.*;
+import com.orion.ingestion.findings.LiveFindingProperties;
 
 @Component
 @RequiredArgsConstructor
 public class SequentialCallsDetector implements Detector {
-    private final com.orion.ingestion.findings.LiveFindingProperties props;
+    private final LiveFindingProperties props;
 
     @Override
     public List<Detection> detect(TraceView t) {
