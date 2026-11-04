@@ -15,6 +15,7 @@ import java.security.MessageDigest;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import com.orion.ingestion.project.repository.ProjectRepository;
 
 @Slf4j
 @RestController
@@ -23,11 +24,11 @@ public class InfraFindingController {
 
     private final FindingAggregator aggregator;
     private final String sharedSecret;
-    private final com.orion.ingestion.project.repository.ProjectRepository projects;
+    private final ProjectRepository projects;
 
     public InfraFindingController(FindingAggregator aggregator,
                                   @Value("${orion.internal.shared-secret}") String sharedSecret,
-                                  com.orion.ingestion.project.repository.ProjectRepository projects) {
+                                  ProjectRepository projects) {
         this.aggregator = aggregator;
         this.sharedSecret = sharedSecret;
         this.projects = projects;
@@ -46,8 +47,11 @@ public class InfraFindingController {
         Map<String, Object> ev = sanitize(req.evidence());
         // a stack trace in the logs becomes "File.java:42 (pkg.Class.method)": the source locator, fix brief and VS Code reuse it
         Object stack = req.evidence() == null ? null : req.evidence().get("logStack");
-        String loc = stack == null ? null : Normalizers.appFrame(String.valueOf(stack));
-        if (loc != null) ev.put("codeLocation", loc);
+        List<String> locs = stack == null ? List.of() : Normalizers.appFrames(String.valueOf(stack), 5);
+        if (!locs.isEmpty()) {
+            ev.put("codeLocation", locs.get(0));
+            ev.put("codeLocations", locs);
+        }
         aggregator.record(List.of(new Detection(req.type(), cut(req.service(), 200), cut(req.resource(), 500),
                 req.severity(), cut(req.title(), 300), req.summary(), ev, null, 0)));
         return ResponseEntity.accepted().build();
@@ -70,7 +74,10 @@ public class InfraFindingController {
         for (Map.Entry<String, Object> e : in.entrySet()) {
             if (out.size() >= 30 || e.getValue() == null) continue;
             Object v = e.getValue();
-            out.put(cut(e.getKey(), 60), (v instanceof Number || v instanceof Boolean) ? v : Normalizers.mask(String.valueOf(v), 1500));
+            boolean identifier = "containerId".equals(e.getKey()) || "composeProject".equals(e.getKey());
+            out.put(cut(e.getKey(), 60), (v instanceof Number || v instanceof Boolean) ? v
+                    : identifier ? cut(String.valueOf(v), 64)
+                    : Normalizers.mask(String.valueOf(v), "logStack".equals(e.getKey()) ? 6000 : 1500));
         }
         return out;
     }

@@ -4,6 +4,7 @@ import com.orion.ingestion.audit.Auditable;
 import com.orion.ingestion.findings.dto.FindingDto;
 import com.orion.ingestion.findings.enums.FindingStatus;
 import com.orion.ingestion.findings.service.FindingService;
+import com.orion.ingestion.findings.service.FullReportService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
@@ -16,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Set;
+import java.util.ArrayList;
 
 @Tag(name = "Findings", description = "Dynamic findings (performance, silent bugs, infrastructure) with generated fix suggestions")
 @RestController
@@ -27,6 +29,7 @@ public class FindingController {
             Set.of(FindingStatus.OPEN, FindingStatus.ACKNOWLEDGED, FindingStatus.RESOLVED, FindingStatus.IGNORED);
 
     private final FindingService service;
+    private final FullReportService fullReport;
 
     @Operation(summary = "List findings (default: OPEN). Suggestions are only included in the detail call.")
     @GetMapping
@@ -40,6 +43,15 @@ public class FindingController {
     @GetMapping("/report")
     public Map<String, String> report(@RequestParam(defaultValue = "25") int limit) {
         return Map.of("markdown", service.report(limit));
+    }
+
+    @Operation(summary = "Everything ORION knows (findings, incidents, topology, thresholds) as one markdown document for an AI assistant")
+    @GetMapping("/report/full")
+    public Map<String, Object> fullReport(@RequestParam(defaultValue = "false") boolean closed,
+                                          @RequestParam(defaultValue = "200000") int maxChars,
+                                          @RequestParam(required = false) List<String> services,
+                                          @RequestParam(defaultValue = "true") boolean prefix) {
+        return fullReport.build(closed, maxChars, services, prefix);
     }
 
     @Operation(summary = "Open findings that point at a source location (for IDE extensions)")
@@ -61,7 +73,26 @@ public class FindingController {
     public FindingDto setStatus(@PathVariable Long id, @RequestBody Map<String, String> body, Principal principal) {
         FindingStatus st = FindingStatus.valueOf(String.valueOf(body.getOrDefault("status", "")).trim().toUpperCase());
         if (!SETTABLE.contains(st)) throw new IllegalArgumentException("Status not allowed: " + st);
-        return service.setStatus(id, st, principal != null ? principal.getName() : "operator");
+        FindingDto updated = service.setStatus(id, st, principal != null ? principal.getName() : "operator");
+        service.announce("status");   // other tabs and users see it without a refresh
+        return updated;
+    }
+
+    @Operation(summary = "Start fresh: close the given container-level findings (crash loops, log errors, memory...) left over from an earlier session")
+    @PostMapping("/reset-runtime")
+    @PreAuthorize("hasAnyRole('ADMIN','OPERATOR')")
+    @Auditable
+    public Map<String, Object> resetRuntime(@RequestBody Map<String, Object> body, Principal principal) {
+        Object raw = body.get("ids");
+        if (!(raw instanceof List<?> l) || l.isEmpty() || l.size() > 500) {
+            throw new IllegalArgumentException("ids: a list of 1 to 500 finding ids is required");
+        }
+        List<Long> ids = new ArrayList<>();
+        for (Object o : l) {
+            if (!(o instanceof Number n)) throw new IllegalArgumentException("ids must be numbers");
+            ids.add(n.longValue());
+        }
+        return Map.of("closed", service.resolveRuntime(ids, principal != null ? principal.getName() : "operator"));
     }
 
     @Operation(summary = "Send an automatable fix through the Remediation Gate (policy check, ledger, approval)")
@@ -69,7 +100,9 @@ public class FindingController {
     @PreAuthorize("hasAnyRole('ADMIN','OPERATOR')")
     @Auditable
     public Map<String, Object> applyFix(@PathVariable Long id, @PathVariable String suggestionId, Principal principal) {
-        return service.applyFix(id, suggestionId, principal != null ? principal.getName() : "operator");
+        Map<String, Object> result = service.applyFix(id, suggestionId, principal != null ? principal.getName() : "operator");
+        service.announce("fix");
+        return result;
     }
 
     @ExceptionHandler(IllegalArgumentException.class)

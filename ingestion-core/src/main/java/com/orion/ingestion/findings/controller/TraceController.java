@@ -20,7 +20,7 @@ public class TraceController {
         String json = redis.opsForValue().get("orion:trace:" + traceId);
         if (json == null) {
             return ResponseEntity.status(404).contentType(MediaType.APPLICATION_JSON)
-                    .body("{\"error\":\"This trace was not stored (kept 30 min, max 120 per minute)\"}");
+                    .body("{\"error\":\"This trace was not stored: only traces behind a finding are kept, for a limited time and up to a per-minute cap\"}");
         }
         return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).body(json);
     }
