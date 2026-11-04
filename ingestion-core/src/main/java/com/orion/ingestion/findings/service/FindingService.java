@@ -29,6 +29,8 @@ import java.time.Instant;
 import java.util.*;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import com.orion.ingestion.findings.LiveFindingProperties;
+import com.orion.ingestion.remediation.service.RemediationAllowlist;
 
 @Slf4j
 @Service
@@ -41,26 +43,26 @@ public class FindingService {
     private final FixAdvisor advisor;
     private final RemediationService remediation;
     private final StringRedisTemplate redis;
-    private final com.orion.ingestion.findings.LiveFindingProperties props;
+    private final LiveFindingProperties props;
     private final TransactionTemplate tx;
     private final FindingNotifier notifier;
 
-    @Value("${orion.remediation.monitored-services-allowlist:}")
-    private String allowlistRaw;
+    private final RemediationAllowlist allowlist;
 
-    // ---- write path -------------------------------------------------------------------------------------------
+    // write path
 
     public void upsert(FindingAggregator.Acc acc) {
-        Boolean notify;
+        Detection notify;
         try {
             notify = tx.execute(s -> doUpsert(acc));
         } catch (DataIntegrityViolationException race) { // another replica inserted the same fingerprint
             notify = tx.execute(s -> doUpsert(acc));
         }
-        if (Boolean.TRUE.equals(notify)) publish(acc.worst());
+        if (notify != null) publish(notify);
     }
 
-    private boolean doUpsert(FindingAggregator.Acc acc) {
+    /** Returns the detection to announce (with its effective severity), or null when nothing is news. */
+    private Detection doUpsert(FindingAggregator.Acc acc) {
         Detection d = acc.worst();
         Instant now = Instant.now();
         FindingEntity e = repo.findByFingerprintForUpdate(d.fingerprint()).orElse(null);
@@ -84,35 +86,59 @@ public class FindingService {
             e.setMaxImpactMs(0);
             notify = true;
         }
-        long occurrences = e.getOccurrences() + acc.count();
+        boolean escalates = d.type() != FindingType.CONFIG_ISSUE && d.type() != FindingType.DEPENDENCY_VULNERABILITY
+                && d.type() != FindingType.STORAGE_SECRET;   // a static config problem does not worsen because it was re-checked
+        long occurrences = escalates ? e.getOccurrences() + acc.count() : 1;   // "88x" used to be 88 audit passes, not 88 occurrences
         FindingSeverity sev = d.severity();
-        if (occurrences >= props.escalateCriticalAt()) sev = FindingSeverity.max(sev, FindingSeverity.CRITICAL);
-        else if (occurrences >= props.escalateHighAt()) sev = FindingSeverity.max(sev, FindingSeverity.HIGH);
-        e.setSeverity(FindingSeverity.max(e.getSeverity(), sev));
+        if (escalates && occurrences >= props.escalateCriticalAt()) sev = FindingSeverity.max(sev, FindingSeverity.CRITICAL);
+        else if (escalates && occurrences >= props.escalateHighAt()) sev = FindingSeverity.max(sev, FindingSeverity.HIGH);
+        FindingSeverity before = e.getSeverity();
+        FindingSeverity after = FindingSeverity.max(before, sev);
+        if (after.ordinal() > before.ordinal()) notify = true;   // an escalation is news too (the notifier filters by minimum severity)
+        e.setSeverity(after);
         e.setOccurrences(occurrences);
+        // a new row still holds the "{}" placeholder; a static finding (impact 0) always refreshes; otherwise only a worse occurrence replaces the evidence
+        boolean worstSoFar = "{}".equals(e.getEvidence()) || acc.max() >= e.getMaxImpactMs();
         e.setTotalImpactMs(e.getTotalImpactMs() + acc.total());
         e.setMaxImpactMs(Math.max(e.getMaxImpactMs(), acc.max()));
-        e.setTitle(cut(d.title(), 300));
-        e.setSummary(d.summary());
-        e.setEvidence(json(d.evidence()));
+        if (worstSoFar) {
+            e.setTitle(cut(d.title(), 300));
+            e.setSummary(d.summary());
+            e.setEvidence(json(d.evidence()));
+        }
         e.setSampleTraceIds(mergeTraces(e.getSampleTraceIds(), acc.traces()));
         e.setLastSeen(now);
         repo.save(e);
-        return notify;
+        return notify ? new Detection(d.type(), d.service(), d.resource(), after, d.title(), d.summary(),
+                d.evidence(), d.traceId(), d.impactMs()) : null;
     }
 
     @Scheduled(fixedDelayString = "${orion.findings.auto-resolve-interval-ms:60000}")
-    @Transactional
     public void autoResolve() {
         List<FindingStatus> open = List.of(FindingStatus.OPEN, FindingStatus.ACKNOWLEDGED);
         Instant now = Instant.now();
-        repo.autoResolve(FindingStatus.AUTO_RESOLVED, open, "TRACE", now.minus(Duration.ofMinutes(props.autoResolveMinutes())));
-        repo.autoResolve(FindingStatus.AUTO_RESOLVED, open, "INFRA", now.minus(Duration.ofMinutes(props.infraAutoResolveMinutes())));
-        repo.purge(List.of(FindingStatus.RESOLVED, FindingStatus.AUTO_RESOLVED, FindingStatus.IGNORED),
-                now.minus(Duration.ofDays(props.retentionDays())));
+        Integer closed = tx.execute(s -> {
+            int n = repo.autoResolve(FindingStatus.AUTO_RESOLVED, open, "TRACE", now.minus(Duration.ofMinutes(props.autoResolveMinutes())))
+                    + repo.autoResolve(FindingStatus.AUTO_RESOLVED, open, "INFRA", now.minus(Duration.ofMinutes(props.infraAutoResolveMinutes())));
+            repo.purge(List.of(FindingStatus.RESOLVED, FindingStatus.AUTO_RESOLVED, FindingStatus.IGNORED),
+                    now.minus(Duration.ofDays(props.retentionDays())));
+            return n;
+        });
+        if (closed != null && closed > 0) announce("auto-resolve");   // open tabs move the finding to Resolved without a refresh
     }
 
-    // ---- read path --------------------------------------------------------------------------------------------
+    private static final List<FindingType> RUNTIME_TYPES = List.of(FindingType.CRASH_LOOP, FindingType.UNHEALTHY_CONTAINER,
+            FindingType.OOM_KILLED, FindingType.LOG_ERROR, FindingType.MEMORY_PRESSURE, FindingType.CPU_THROTTLING, FindingType.DEPENDENCY_DOWN);
+
+    /** Fresh start: closes container-level findings of an earlier session. A problem that still exists is raised again (and reopened) by the next scan. */
+    public int resolveRuntime(Collection<Long> ids, String user) {
+        List<FindingStatus> open = List.of(FindingStatus.OPEN, FindingStatus.ACKNOWLEDGED);
+        Integer n = tx.execute(s -> repo.resolveRuntimeByIds(FindingStatus.AUTO_RESOLVED, user, open, RUNTIME_TYPES, ids));
+        if (n != null && n > 0) announce("reset");
+        return n == null ? 0 : n;
+    }
+
+    // read path
 
     public List<FindingDto> list(Collection<FindingStatus> statuses, String serviceName, int limit) {
         return list(statuses, serviceName, limit, false);
@@ -122,9 +148,12 @@ public class FindingService {
     public List<FindingDto> list(Collection<FindingStatus> statuses, String serviceName, int limit, boolean withDetail) {
         Collection<FindingStatus> st = statuses.isEmpty() ? List.of(FindingStatus.OPEN) : statuses;
         PageRequest page = PageRequest.of(0, Math.max(1, Math.min(limit, 500)));
-        List<FindingEntity> rows = (serviceName == null || serviceName.isBlank())
-                ? repo.listByStatus(st, page)
-                : repo.listByStatusAndService(st, serviceName.trim(), page);
+        boolean live = st.stream().anyMatch(s -> s == FindingStatus.OPEN || s == FindingStatus.ACKNOWLEDGED);
+        boolean all = serviceName == null || serviceName.isBlank();
+        List<FindingEntity> rows = live
+                ? (all ? repo.listByStatus(st, page) : repo.listByStatusAndService(st, serviceName.trim(), page))   // urgent first
+                : (all ? repo.findByStatusInOrderByLastSeenDesc(st, page)                                           // history: newest first
+                       : repo.findByStatusInAndServiceOrderByLastSeenDesc(st, serviceName.trim(), page));
         // one query for all fix states instead of one per row
         Map<String, String> fixStates = actionRepo.findAllById(
                         rows.stream().map(FindingEntity::getFixActionId).filter(Objects::nonNull).toList())
@@ -153,11 +182,26 @@ public class FindingService {
         return out;
     }
 
+    public List<FindingDto> listScoped(Collection<FindingStatus> statuses, List<String> scope, boolean prefix, int limit, boolean withDetail) {
+        PageRequest page = PageRequest.of(0, Math.max(1, Math.min(limit, 500)));
+        String none = "\u0001";   // never matches
+        String[] like = {none, none, none, none};
+        if (prefix && !scope.isEmpty()) {
+            String p = scope.get(0).replace("!", "!!").replace("%", "!%").replace("_", "!_");
+            like = new String[]{p + "-%", p + "!_%", p + ".%", p + ":%"};
+        }
+        List<FindingEntity> rows = repo.listScoped(statuses, scope, like[0], like[1], like[2], like[3], page);
+        Map<String, String> fixStates = actionRepo.findAllById(
+                        rows.stream().map(FindingEntity::getFixActionId).filter(Objects::nonNull).toList())
+                .stream().collect(Collectors.toMap(a -> a.getId(), a -> a.getState().name()));
+        return rows.stream().map(f -> toDto(f, withDetail, fixStates.get(f.getFixActionId()))).toList();
+    }
+
     public FindingDto get(Long id) {
         return toDto(load(id), true);
     }
 
-    // ---- actions ----------------------------------------------------------------------------------------------
+    // actions
 
     @Transactional
     public FindingDto setStatus(Long id, FindingStatus status, String user) {
@@ -168,8 +212,10 @@ public class FindingService {
     }
 
     /** Sends an automatable fix through the Remediation Gate (policy check, ledger, human approval if required). */
+    @Transactional
     public Map<String, Object> applyFix(Long id, String suggestionId, String user) {
-        FindingEntity f = load(id);
+        // row lock: two simultaneous clicks serialise here, so the second one sees fixActionId and reuses the first action
+        FindingEntity f = repo.findByIdForUpdate(id).orElseThrow(() -> new NoSuchElementException("finding not found"));
         if (f.getFixActionId() != null) {
             var existing = actionRepo.findById(f.getFixActionId()).orElse(null);
             if (existing != null && !existing.getState().isTerminal()) {   // a fix is already in flight: do not stack another
@@ -180,10 +226,7 @@ public class FindingService {
         FixSuggestion s = advisor.advise(f, readEvidence(f.getEvidence())).stream()
                 .filter(x -> x.automatable() && x.id().equals(suggestionId)).findFirst()
                 .orElseThrow(() -> new IllegalArgumentException("This suggestion cannot be applied automatically"));
-        Set<String> allow = Stream.of(allowlistRaw.split(",")).map(String::trim).filter(x -> !x.isBlank()).collect(Collectors.toSet());
-        if (!allow.isEmpty() && !allow.contains(s.targetService())) {
-            throw new SecurityException("Target '" + s.targetService() + "' is not in the monitored-services allowlist");
-        }
+        allowlist.require(s.targetService());
         var action = remediation.propose(new ProposeRequest("fnd-" + id, s.targetService(),
                 RemediationActionType.valueOf(s.actionType()), s.actionParams()), "FINDING:" + user);
         f.setFixActionId(action.getId());
@@ -192,7 +235,7 @@ public class FindingService {
                 "policyDecision", action.getPolicyDecision(), "policyReasons", action.getPolicyReasons(), "reused", false);
     }
 
-    // ---- helpers ----------------------------------------------------------------------------------------------
+    // helpers
 
     /** Markdown report of the most urgent open findings, ready to paste into an editor or an AI assistant. */
     public String report(int limit) {
@@ -264,6 +307,16 @@ public class FindingService {
 
     private static String cut(String s, int max) {
         return s != null && s.length() > max ? s.substring(0, max) : s;
+    }
+
+    /** "Something changed, refetch": sent after every committed change, not only for brand-new findings. Best effort by design. */
+    public void announce(String reason) {
+        try {
+            redis.convertAndSend("orion:events:findings",
+                    mapper.writeValueAsString(Map.of("type", "FINDING_EVENT", "reason", reason)));
+        } catch (Exception ignored) {
+            // the browser re-syncs on reconnect and when the tab becomes visible again
+        }
     }
 
     private void publish(Detection d) {

@@ -7,6 +7,8 @@ import org.springframework.stereotype.Service;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import jakarta.annotation.PreDestroy;
+import java.util.concurrent.atomic.AtomicLong;
 
 /** Collapses millions of detections into one row per fingerprint and writes them in periodic batches. */
 @Slf4j
@@ -20,9 +22,17 @@ public class FindingAggregator {
         this.service = service;
     }
 
+    private static final int MAX_PENDING = 20_000;
+    private final AtomicLong shed = new AtomicLong();
+
     public void record(List<Detection> detections) {
         for (Detection d : detections) {
-            pending.compute(d.fingerprint(), (k, acc) -> {
+            String fp = d.fingerprint();
+            if (pending.size() >= MAX_PENDING && !pending.containsKey(fp)) {   // a failing database must not turn this map into a leak
+                if (shed.getAndIncrement() % 1000 == 0) log.warn("Finding buffer full ({} fingerprints): new detections are being shed", MAX_PENDING);
+                continue;
+            }
+            pending.compute(fp, (k, acc) -> {
                 Acc a = acc == null ? new Acc() : acc;
                 a.add(d);
                 return a;
@@ -30,7 +40,7 @@ public class FindingAggregator {
         }
     }
 
-    @jakarta.annotation.PreDestroy
+    @PreDestroy
     public void flushOnShutdown() {
         flush();
     }
@@ -43,14 +53,17 @@ public class FindingAggregator {
             Acc a = pending.remove(key);
             if (a != null) batch.add(a);
         }
+        int stored = 0;
         for (Acc a : batch) {
             try {
                 service.upsert(a);
+                stored++;
             } catch (Exception e) {
                 log.warn("Finding upsert failed ({}), will retry next flush: {}", a.worst().type(), e.getMessage());
                 pending.merge(a.worst().fingerprint(), a, (cur, failed) -> { cur.absorb(failed); return cur; });
             }
         }
+        if (stored > 0) service.announce("upsert");   // counts and last-seen changed even when nothing is "new"
     }
 
     public static final class Acc {
