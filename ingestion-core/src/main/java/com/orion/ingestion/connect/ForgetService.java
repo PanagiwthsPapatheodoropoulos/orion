@@ -22,6 +22,7 @@ import java.time.Instant;
 import java.util.*;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
+import com.orion.ingestion.metrics.PeerAliases;
 
 /** Wipes everything ORION knows about a project: registration, findings, open incidents, topology nodes and live counters. */
 @Slf4j
@@ -61,11 +62,26 @@ public class ForgetService {
 
         int topology = cleanTopology(lower);
         List<String> resolved = resolveIncidents(lower);
+        announce(resolved);
         log.info("Forgot project '{}': findings={} incidents={} topology={}", p.getName(), removed, resolved.size(), topology);
         return new Result(p.getName(), new ArrayList<>(names), removed == null ? 0 : removed, resolved, topology);
     }
 
-    // ---- topology + live counters (best effort: a Redis hiccup must not undo the DB cleanup) ------------------
+    /** Every open browser drops the forgotten project's findings, incidents, graph nodes and project card without a refresh. */
+    private void announce(List<String> resolvedIncidents) {
+        try {
+            redis.convertAndSend("orion:events:findings", "{\"type\":\"FINDING_EVENT\",\"reason\":\"forget\"}");
+            redis.convertAndSend("orion:events:topology", "{\"type\":\"TOPOLOGY_EVENT\"}");
+            redis.convertAndSend("orion:events:projects", "{\"type\":\"PROJECTS_EVENT\"}");
+            for (String id : resolvedIncidents) {
+                redis.convertAndSend("orion:events:findings", "{\"type\":\"INCIDENT_RESOLVED\",\"incident_id\":\"" + id + "\"}");
+            }
+        } catch (Exception e) {
+            log.debug("Live update after forget not sent: {}", e.getMessage());
+        }
+    }
+
+    // topology + live counters (best effort: a Redis hiccup must not undo the DB cleanup)
 
     private int cleanTopology(Set<String> lower) {
         int removed = 0;
@@ -108,15 +124,16 @@ public class ForgetService {
             List<String> orphans = peers.stream().filter(p -> !stillUsed.contains(p)).toList();
             if (!orphans.isEmpty()) redis.opsForZSet().remove(MetricsKeys.SERVICES_ZSET, orphans.toArray());
 
-            for (var a : redis.opsForHash().entries(com.orion.ingestion.metrics.PeerAliases.KEY).entrySet()) {
+            for (var a : redis.opsForHash().entries(PeerAliases.KEY).entrySet()) {
                 if (lower.contains(String.valueOf(a.getValue()).toLowerCase(Locale.ROOT))) {
-                    redis.opsForHash().delete(com.orion.ingestion.metrics.PeerAliases.KEY, a.getKey());
+                    redis.opsForHash().delete(PeerAliases.KEY, a.getKey());
                 }
             }
             // stale per-minute counters would otherwise keep firing anomalies for a few minutes
             long minute = System.currentTimeMillis() / 60_000;
             for (int i = 0; i <= anomaly.maxWindowBuckets() + 1; i++) {
                 hdel(MetricsKeys.svcBucket(minute - i), field -> lower.contains(namePart(field).toLowerCase(Locale.ROOT)));
+                hdel(MetricsKeys.originBucket(minute - i), field -> lower.contains(field.toLowerCase(Locale.ROOT)));
                 hdel(MetricsKeys.edgeBucket(minute - i), field -> {
                     String edge = namePart(field);
                     int a = edge.indexOf(MetricsKeys.EDGE_SEP);
@@ -142,7 +159,7 @@ public class ForgetService {
         if (del.length > 0) redis.opsForHash().delete(key, del);
     }
 
-    // ---- incidents (DynamoDB) --------------------------------------------------------------------------------
+    // incidents (DynamoDB)
 
     private List<String> resolveIncidents(Set<String> lower) {
         List<String> resolved = new ArrayList<>();

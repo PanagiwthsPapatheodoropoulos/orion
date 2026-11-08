@@ -42,6 +42,7 @@ public class ProjectController {
     @Operation(summary = "Register a new monitored project")
     @PostMapping
     @PreAuthorize("hasRole('ADMIN')")
+    @Auditable
     public ResponseEntity<ProjectResponse> createProject(@Valid @RequestBody CreateProjectRequest req) {
         ProjectResponse created = projectService.createProject(req);
         return ResponseEntity.status(HttpStatus.CREATED).body(created);
@@ -50,6 +51,7 @@ public class ProjectController {
     @Operation(summary = "Update an existing project")
     @PutMapping("/{id}")
     @PreAuthorize("hasRole('ADMIN')")
+    @Auditable
     public ResponseEntity<ProjectResponse> updateProject(
             @PathVariable Long id,
             @RequestBody UpdateProjectRequest req) {

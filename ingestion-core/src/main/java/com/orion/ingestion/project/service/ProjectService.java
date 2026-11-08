@@ -15,6 +15,9 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 @Slf4j
 @Service
@@ -23,6 +26,26 @@ public class ProjectService {
 
     private final ProjectRepository projectRepository;
     private final ProjectMapper projectMapper;
+    private final StringRedisTemplate redis;
+
+    /** Tells every open browser (and the IDE extension) that the project list changed. Sent AFTER the commit, so a refetch sees the new row. */
+    private void announce() {
+        Runnable send = () -> {
+            try {
+                redis.convertAndSend("orion:events:projects", "{\"type\":\"PROJECTS_EVENT\"}");
+            } catch (Exception ignored) {
+                // best effort: the browser re-syncs when it reconnects
+            }
+        };
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(
+                    new TransactionSynchronization() {
+                        @Override public void afterCommit() { send.run(); }
+                    });
+        } else {
+            send.run();
+        }
+    }
 
     @Transactional(readOnly = true)
     public List<ProjectResponse> getAllProjects() {
@@ -63,6 +86,7 @@ public class ProjectService {
                 .build();
 
         ProjectEntity saved = projectRepository.save(entity);
+        announce();
         log.info("Registered new project '{}' (id: {}) with {} services", saved.getName(), saved.getId(),
                 req.services() != null ? req.services().size() : 0);
         return projectMapper.toResponse(saved);
@@ -80,6 +104,7 @@ public class ProjectService {
         if (req.services() != null) entity.setServices(String.join(",", req.services()));
 
         ProjectEntity updated = projectRepository.save(entity);
+        announce();
         return projectMapper.toResponse(updated);
     }
 
@@ -90,5 +115,6 @@ public class ProjectService {
         }
         projectRepository.deleteById(id);
         log.info("Deleted project id: {}", id);
+        announce();
     }
 }
