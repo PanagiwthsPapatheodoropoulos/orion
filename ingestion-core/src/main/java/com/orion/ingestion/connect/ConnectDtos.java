@@ -15,14 +15,15 @@ public final class ConnectDtos {
     public record ScanResponse(String hostPath, List<ComposeInfo> composeFiles, List<ServiceInfo> bareServices,
                                List<String> warnings) {}
 
-    /** networkMode: "host-gateway" (default, Docker Desktop) or "orion-network" (Linux). composeFile empty = bare processes. */
+    /** dryRun = true: compute and return everything, write and register nothing. A client that omits it gets false. */
     public record ApplyRequest(String path, String composeFile, List<String> services, String networkMode,
-                               boolean installJavaAgent) {}
+                               boolean installJavaAgent, boolean dryRun) {}
 
     public record LaunchCommand(String service, String runtime, String powershell, String bash, String note) {}
 
     public record ApplyResponse(String overlayFile, boolean agentInstalled, String upPowershell, String upBash,
-                                List<LaunchCommand> commands, List<String> warnings, Long projectId) {}
+                                List<LaunchCommand> commands, List<String> warnings, Long projectId,
+                                String overlayPreview) {}
 
     public record DetachRequest(String path, String composeFile) {}
 
@@ -32,6 +33,9 @@ public final class ConnectDtos {
     /** path is relative to the workspace root ("" = root); parent is null at the root. runtime is null when unknown. */
     public record BrowseEntry(String name, String path, boolean compose, String runtime) {}
 
+    public record Crumb(String name, String path) {}
+
+    /** path "@" = the "This PC" list of mounted folders. crumbs is the ready-made breadcrumb trail. */
     public record BrowseResponse(String path, String hostPath, String parent, List<BrowseEntry> entries,
-                                 boolean compose, String runtime, boolean truncated) {}
+                                 boolean compose, String runtime, boolean truncated, List<Crumb> crumbs) {}
 }
