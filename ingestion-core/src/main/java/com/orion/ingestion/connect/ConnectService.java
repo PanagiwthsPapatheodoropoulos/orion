@@ -29,6 +29,8 @@ import java.util.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 
 @Slf4j
 @Service
@@ -57,48 +59,82 @@ public class ConnectService {
     private final ProjectService projectService;
     private final DockerProperties docker;
     private final ForgetService forget;
+    private record Probe(boolean compose, String runtime) {}
+    private final com.github.benmanes.caffeine.cache.Cache<Path, Probe> probes =
+            com.github.benmanes.caffeine.cache.Caffeine.newBuilder().expireAfterWrite(Duration.ofSeconds(20)).maximumSize(2000).build();
     private final HttpClient http = HttpClient.newBuilder()
-            .followRedirects(HttpClient.Redirect.ALWAYS).connectTimeout(Duration.ofSeconds(10)).build();
+            .followRedirects(HttpClient.Redirect.NORMAL).connectTimeout(Duration.ofSeconds(10)).build();   // NORMAL never downgrades https to http
 
-    // ------------------------------------------------------------------------------------------------ config / paths
+    // config / paths
 
-    public Map<String, Object> config() {
-        boolean mounted = Files.isDirectory(Path.of(props.workspaceRoot()));
-        boolean hostKnown = !props.hostRoot().isBlank();
-        return Map.of("available", mounted && hostKnown,
-                "workspaceRoot", props.workspaceRoot(), "hostRoot", props.hostRoot(),
-                "hint", hostKnown ? "" : "Set ORION_WORKSPACE_HOST_DIR in .env to the parent folder of your projects "
-                        + "(e.g. C:\\Users\\you\\Desktop), then run: docker compose up -d ingestion-core");
+    private record Located(ConnectProperties.Root root, Path rootReal, Path dir) {}
+
+    /** Folders that are really mounted AND have a known host path (needed for host paths and generated commands). */
+    private List<ConnectProperties.Root> activeRoots() {
+        return props.roots().stream()
+                .filter(r -> !r.host().isBlank() && Files.isDirectory(Path.of(r.container())))
+                .toList();
     }
 
-    /** Maps what the user typed (host path, container path or relative path) to a real directory inside the workspace. */
-    public Path resolve(String userPath) {
+    public Map<String, Object> config() {
+        List<ConnectProperties.Root> roots = activeRoots();
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("available", !roots.isEmpty());
+        out.put("workspaceRoot", props.workspaceRoot());
+        out.put("hostRoot", props.hostRoot());
+        out.put("roots", roots.stream().map(ConnectProperties.Root::host).toList());
+        out.put("hint", roots.isEmpty()
+                ? "Set ORION_WORKSPACE_HOST_DIR in .env to a folder that contains your projects (for example C:\\Users\\you, "
+                + "or a whole drive), then run: docker compose up -d ingestion-core"
+                : "");
+        return out;
+    }
+
+    private Located locate(String userPath) {
         if (userPath == null || userPath.isBlank()) throw new IllegalArgumentException("Folder path is required");
-        Path root;
-        try {
-            root = Path.of(props.workspaceRoot()).toRealPath();
-        } catch (IOException e) {
+        List<ConnectProperties.Root> roots = activeRoots();
+        if (roots.isEmpty()) {
             throw new IllegalArgumentException("Workspace is not mounted. Set ORION_WORKSPACE_HOST_DIR in .env and recreate ingestion-core.");
         }
         String p = userPath.trim().replace('\\', '/');
-        String host = props.hostRoot().replace('\\', '/').replaceAll("/+$", "");
-        String stripped = strip(p, host);
-        if (stripped == null) stripped = strip(p, root.toString().replace('\\', '/'));
-        if (stripped != null) p = stripped;
-        p = p.replaceFirst("^/+", "");
-        if (p.matches("^[A-Za-z]:.*")) {
-            throw new IllegalArgumentException("Path is outside the mounted workspace (" + props.hostRoot() + ")");
+        ConnectProperties.Root root = null;
+        String rel = p;
+        Matcher token = Pattern.compile("^@(\\d)(?:/(.*))?$").matcher(p);
+        if (token.matches()) {   // "@2/projects/app": the virtual path the folder browser hands out
+            int idx = Integer.parseInt(token.group(1));
+            root = roots.stream().filter(r -> r.index() == idx).findFirst()
+                    .orElseThrow(() -> new IllegalArgumentException("Unknown folder root: " + userPath));
+            rel = token.group(2) == null ? "" : token.group(2);
+        } else {   // a host path or container path (typed by the user or sent by the VS Code extension): longest host prefix wins
+            List<ConnectProperties.Root> byLength = new ArrayList<>(roots);
+            byLength.sort(Comparator.comparingInt((ConnectProperties.Root r) -> r.host().length()).reversed());
+            for (ConnectProperties.Root r : byLength) {
+                String s = strip(p, r.host().replace('\\', '/').replaceAll("/+$", ""));
+                if (s == null) s = strip(p, r.container());
+                if (s != null) { root = r; rel = s; break; }
+            }
+            if (root == null) root = roots.get(0);
         }
-        Path target;
+        rel = rel.replaceFirst("^/+", "");
+        if (rel.matches("^[A-Za-z]:.*")) {
+            throw new IllegalArgumentException("Path is outside the mounted folders ("
+                    + String.join(", ", roots.stream().map(ConnectProperties.Root::host).toList()) + ")");
+        }
         try {
-            target = root.resolve(p).toRealPath();
+            Path rootReal = Path.of(root.container()).toRealPath();
+            Path target = rootReal.resolve(rel).toRealPath();
+            if (!target.startsWith(rootReal) || !Files.isDirectory(target)) {
+                throw new IllegalArgumentException("Folder must be inside the workspace");
+            }
+            return new Located(root, rootReal, target);
         } catch (IOException e) {
             throw new IllegalArgumentException("Folder not found inside the workspace: " + userPath);
         }
-        if (!target.startsWith(root) || !Files.isDirectory(target)) {
-            throw new IllegalArgumentException("Folder must be inside the workspace");
-        }
-        return target;
+    }
+
+    /** Maps what the user typed (host path, container path, "@N/..." or relative path) to a real directory inside a mounted folder. */
+    public Path resolve(String userPath) {
+        return locate(userPath).dir();
     }
 
     private static String strip(String p, String prefix) {
@@ -107,7 +143,7 @@ public class ConnectService {
         return p.substring(prefix.length());
     }
 
-    // ---------------------------------------------------------------------------------------------------- browse
+    // browse
 
     private static String rel(Path root, Path p) {
         return root.relativize(p).toString().replace('\\', '/');
@@ -121,16 +157,30 @@ public class ConnectService {
         return "unknown".equals(rt) || "infra".equals(rt) ? null : rt;
     }
 
-    /** Lists the sub-folders of a workspace folder so the UI can offer click-through navigation (no typing). */
+    /** Lists the sub-folders of a mounted folder so the UI can offer click-through navigation (no typing). */
     public BrowseResponse browse(String userPath) throws IOException {
-        Path root;
-        try {
-            root = Path.of(props.workspaceRoot()).toRealPath();
-        } catch (IOException e) {
+        List<ConnectProperties.Root> roots = activeRoots();
+        if (roots.isEmpty()) {
             throw new IllegalArgumentException("Workspace is not mounted. Set ORION_WORKSPACE_HOST_DIR in .env and recreate ingestion-core.");
         }
-        boolean atRoot = userPath == null || userPath.isBlank() || ".".equals(userPath.trim());
-        Path dir = atRoot ? root : resolve(userPath);
+        boolean multi = roots.size() > 1;
+        String up = userPath == null ? "" : userPath.trim();
+        boolean top = up.isEmpty() || ".".equals(up);
+
+        if ("@".equals(up) || (multi && top)) {   // "This PC": one entry per mounted folder
+            List<BrowseEntry> entries = new ArrayList<>();
+            for (ConnectProperties.Root r : roots) entries.add(new BrowseEntry(r.host(), "@" + r.index(), false, null));
+            return new BrowseResponse("@", "", null, entries, false, null, false, List.of(new Crumb("This PC", "@")));
+        }
+
+        Located loc;
+        if (top) {
+            Path real = Path.of(roots.get(0).container()).toRealPath();
+            loc = new Located(roots.get(0), real, real);
+        } else {
+            loc = locate(up);
+        }
+        Path dir = loc.dir();
 
         List<Path> kids;
         try (Stream<Path> s = Files.list(dir)) {
@@ -145,21 +195,42 @@ public class ConnectService {
         final int max = 400;
         List<BrowseEntry> entries = new ArrayList<>();
         for (Path k : kids.subList(0, Math.min(kids.size(), max))) {
-            entries.add(new BrowseEntry(k.getFileName().toString(), rel(root, k), hasCompose(k),
-                    runtimeOrNull(detectRuntime(null, k, null))));
+            Probe pr = probes.get(k, x -> new Probe(hasCompose(x), runtimeOrNull(detectRuntime(null, x, null))));
+            entries.add(new BrowseEntry(k.getFileName().toString(), vpath(loc, k, multi), pr.compose(), pr.runtime()));
         }
-        return new BrowseResponse(rel(root, dir), toHostPath(dir), dir.equals(root) ? null : rel(root, dir.getParent()),
-                entries, hasCompose(dir), runtimeOrNull(detectRuntime(null, dir, null)), kids.size() > max);
+
+        boolean atRoot = dir.equals(loc.rootReal());
+        String parent = atRoot ? (multi ? "@" : null) : vpath(loc, dir.getParent(), multi);
+        List<Crumb> crumbs = new ArrayList<>();
+        if (multi) crumbs.add(new Crumb("This PC", "@"));
+        crumbs.add(new Crumb(multi ? loc.root().host() : "workspace", vpath(loc, loc.rootReal(), multi)));
+        Path walk = loc.rootReal();
+        for (Path seg : loc.rootReal().relativize(dir)) {
+            if (seg.toString().isEmpty()) continue;
+            walk = walk.resolve(seg);
+            crumbs.add(new Crumb(seg.toString(), vpath(loc, walk, multi)));
+        }
+        return new BrowseResponse(vpath(loc, dir, multi), toHostPath(dir), parent, entries, hasCompose(dir),
+                runtimeOrNull(detectRuntime(null, dir, null)), kids.size() > max, crumbs);
+    }
+
+    /** Path handed to the browser: relative for a single mounted folder, "@N/relative" when several are mounted. */
+    private static String vpath(Located loc, Path p, boolean multi) {
+        String rel = loc.rootReal().relativize(p).toString().replace('\\', '/');
+        return multi ? "@" + loc.root().index() + (rel.isEmpty() ? "" : "/" + rel) : rel;
     }
 
     private String toHostPath(Path containerPath) {
-        String host = props.hostRoot();
         String p = containerPath.toString().replace('\\', '/');
-        if (host.isBlank()) return p;
-        String root = Path.of(props.workspaceRoot()).toString().replace('\\', '/');
-        String rel = p.startsWith(root) ? p.substring(root.length()) : p;
-        String base = host.replaceAll("[\\\\/]+$", "");
-        return host.matches("^[A-Za-z]:.*") ? base.replace('/', '\\') + rel.replace('/', '\\') : base + rel;
+        for (ConnectProperties.Root r : activeRoots()) {
+            String root = Path.of(r.container()).toString().replace('\\', '/');
+            if (!p.equals(root) && !p.startsWith(root + "/")) continue;
+            String rel = p.substring(root.length());
+            String host = r.host();
+            String base = host.replaceAll("[\\\\/]+$", "");
+            return host.matches("^[A-Za-z]:.*") ? base.replace('/', '\\') + rel.replace('/', '\\') : base + rel;
+        }
+        return p;
     }
 
     private static String toBash(String p) {
@@ -168,7 +239,7 @@ public class ConnectService {
         return m.matches() ? "/" + m.group(1).toLowerCase(Locale.ROOT) + m.group(2) : s;
     }
 
-    // ------------------------------------------------------------------------------------------------------- scan
+    // scan
 
     public ScanResponse scan(String userPath) throws IOException {
         Path dir = resolve(userPath);
@@ -245,7 +316,7 @@ public class ConnectService {
             String ctx = b instanceof String s ? s : (b instanceof Map<?, ?> bm && bm.get("context") != null ? String.valueOf(bm.get("context")) : null);
             String dockerfile = b instanceof Map<?, ?> bm2 && bm2.get("dockerfile") != null ? String.valueOf(bm2.get("dockerfile")) : null;
             Path buildDir = ctx == null ? null : file.getParent().resolve(ctx).normalize();
-            if (buildDir != null && !buildDir.startsWith(dir)) buildDir = null;   // never read outside the chosen folder
+            if (buildDir != null && (!buildDir.startsWith(dir) || !realInside(dir, buildDir))) buildDir = null;   // never read outside the chosen folder
             String runtime = detectRuntime(image, buildDir, dockerfile);
             out.add(new ServiceInfo(e.getKey(), image, runtime, !"infra".equals(runtime), orionProject,
                     props.orionServices().contains(e.getKey())));
@@ -256,7 +327,7 @@ public class ConnectService {
     private List<ServiceInfo> scanBare(Path dir) throws IOException {
         List<Path> candidates = new ArrayList<>(List.of(dir));
         try (Stream<Path> s = Files.list(dir)) {
-            s.filter(Files::isDirectory)
+            s.filter(d -> Files.isDirectory(d, LinkOption.NOFOLLOW_LINKS))
                     .filter(p -> !p.getFileName().toString().startsWith(".") && !SKIP_DIRS.contains(p.getFileName().toString()))
                     .sorted().forEach(candidates::add);
         }
@@ -275,7 +346,7 @@ public class ConnectService {
         return r.isEmpty() || !Character.isLetterOrDigit(r.charAt(0)) ? "app" + r : r;
     }
 
-    // --------------------------------------------------------------------------------------- runtime detection
+    // runtime detection
 
     private String detectRuntime(String image, Path buildDir, String dockerfile) {
         List<String> hints = new ArrayList<>();
@@ -293,6 +364,10 @@ public class ConnectService {
         }
         // a React/Vue/Svelte/Angular SPA is not a Node service, even when its image is node or nginx
         if (buildDir != null && Files.isDirectory(buildDir) && has(buildDir, "package.json") && isBrowserApp(buildDir)) return "web";
+        // a plain static site (index.html, no server project files) is a browser app even when it is served by an nginx image
+        if (buildDir != null && Files.isDirectory(buildDir) && has(buildDir, "index.html")
+                && !has(buildDir, "package.json", "pom.xml", "build.gradle", "build.gradle.kts", "requirements.txt", "pyproject.toml",
+                "go.mod", "Cargo.toml", "Gemfile", "composer.json")) return "web";
         Collections.reverse(hints);   // final build stage first
         for (String h : hints) {
             String r = classify(h);
@@ -327,11 +402,21 @@ public class ConnectService {
     private static boolean isBrowserApp(Path dir) {
         try {
             String pkg = Files.readString(dir.resolve("package.json")).toLowerCase(Locale.ROOT);
-            boolean ui = Stream.of("\"react-dom\"", "\"vue\"", "\"svelte\"", "\"@angular/core\"", "\"solid-js\"", "\"preact\"").anyMatch(pkg::contains);
+            boolean ui = Stream.of("\"react-dom\"", "\"vue\"", "\"svelte\"", "\"@angular/core\"", "\"solid-js\"", "\"preact\"",
+                    "\"lit\"", "\"alpinejs\"", "\"htmx.org\"", "\"ember-source\"", "\"@stencil/core\"", "\"jquery\"").anyMatch(pkg::contains);
             boolean server = Stream.of("\"express\"", "\"fastify\"", "\"koa\"", "\"@nestjs/core\"", "\"next\"", "\"nuxt\"",
                     "\"@remix-run/node\"", "\"@sveltejs/kit\"", "\"hono\"").anyMatch(pkg::contains);
             return ui && !server;
         } catch (IOException | UncheckedIOException e) {
+            return false;
+        }
+    }
+
+    /** Lexical containment is not enough: a symlinked directory inside the project can point anywhere. */
+    static boolean realInside(Path root, Path p) {
+        try {
+            return p.toRealPath().startsWith(root.toRealPath());
+        } catch (IOException e) {
             return false;
         }
     }
@@ -349,7 +434,7 @@ public class ConnectService {
         }
     }
 
-    // ------------------------------------------------------------------------------------------------------ apply
+    // apply
 
     public ApplyResponse apply(ApplyRequest req) throws IOException {
         Path dir = resolve(req.path());
@@ -366,7 +451,9 @@ public class ConnectService {
             project = sanitize(dir.getFileName().toString().toLowerCase(Locale.ROOT));
         } else {
             composeFile = dir.resolve(req.composeFile()).normalize();
-            if (!composeFile.startsWith(dir) || !Files.isRegularFile(composeFile) || !isComposeFile(composeFile.getFileName().toString())) {
+            if (!composeFile.startsWith(dir) || !Files.isRegularFile(composeFile, LinkOption.NOFOLLOW_LINKS)
+                    || !isComposeFile(composeFile.getFileName().toString())
+                    || !composeFile.toRealPath().startsWith(dir)) {   // NOFOLLOW only covers the last segment: a symlinked parent folder could point anywhere
                 throw new IllegalArgumentException("Invalid compose file");
             }
             Map<String, Object> doc = loadYaml(composeFile);
@@ -400,54 +487,81 @@ public class ConnectService {
         }
 
         boolean wantsAgent = req.installJavaAgent() && selected.stream().anyMatch(s -> "java".equals(s.runtime()));
-        boolean agent = wantsAgent && installAgent(workDir, warnings);
+        boolean agent = wantsAgent && (req.dryRun() || installAgent(workDir, warnings));   // a preview never downloads anything
+        if (agent && bare && !req.dryRun()) excludeFromGit(workDir, List.of(AGENT_DIR + "/"));
         String hostWorkDir = toHostPath(workDir);
         String sep = hostWorkDir.contains("\\") ? "\\" : "/";
 
         String overlayHost = "";
         String upPs = "";
         String upSh = "";
+        String overlayText = null;
         if (!bare) {
             String mode = "orion-network".equals(req.networkMode()) ? "orion-network" : "host-gateway";
             String cf = composeFile.getFileName().toString();
             String overlay = pickOverlayName(workDir, cf, warnings);
             boolean automatic = !LEGACY_OVERLAY.equals(overlay);
-            Files.writeString(workDir.resolve(overlay), buildOverlay(selected, composeServices, mode, agent, warnings));
+            overlayText = buildOverlay(selected, composeServices, mode, agent, warnings, workDir, cf);
+            if (!req.dryRun()) {
+                Path overlayPath = workDir.resolve(overlay);
+                if (Files.isSymbolicLink(overlayPath)) {
+                    throw new IllegalArgumentException(overlay + " is a symbolic link: ORION never writes through links. Remove the link and try again.");
+                }
+                Files.writeString(overlayPath, overlayText);
+                excludeFromGit(workDir, List.of(AGENT_DIR + "/", overlay));
+            }
             overlayHost = hostWorkDir + sep + overlay;
             String flags = automatic ? "" : composeFlags(workDir, cf, overlay);
             upPs = "Set-Location \"" + hostWorkDir + "\"; docker compose " + flags + "up -d";
             upSh = "cd \"" + toBash(hostWorkDir) + "\" && docker compose " + flags + "up -d";
             if (automatic) {
-                warnings.add("Saved as " + overlay + " next to your compose file: Docker Compose merges it by itself, so from now on start the stack "
+                warnings.add((req.dryRun() ? "Preview only, nothing was written. It would be saved as " : "Saved as ") + overlay + " next to your compose file: Docker Compose merges it by itself, so from now on start the stack "
                         + "the way you always do (IDE Run button, `docker compose up`, ...). Run it once now so the containers are recreated with telemetry. "
-                        + "The file lives in your project: add it and .orion/ to .gitignore, or it also applies on CI and production.");
+                        + "If this folder is a git repository, ORION added the file and .orion/ to .git/info/exclude (your local, untracked ignore list), "
+                        + "so they are never committed. Compose still merges the file on THIS machine only.");
             }
             warnings.add("Starting the stack recreates the selected containers. Java, Node.js, Python and .NET services get OpenTelemetry auto-instrumentation injected from a helper image (no Dockerfile change; Alpine/musl images need the -musl agent image variant; Node ESM apps need the SDK). Go, Ruby, PHP and Rust need the SDK.");
         }
 
         List<LaunchCommand> commands = new ArrayList<>();
-        for (ServiceInfo s : selected) commands.add(launch(s, hostWorkDir, sep));
+        for (ServiceInfo s : selected) {
+            commands.add(launch(s, hostWorkDir, sep, "web".equals(s.runtime()) ? guessWebPort(s, dir, workDir, bare) : 0));
+        }
 
-        Long projectId = register(project, toHostPath(dir), selected.stream().map(ServiceInfo::name).toList());
-        return new ApplyResponse(overlayHost, agent, upPs, upSh, commands, warnings, projectId);
+        Long projectId = req.dryRun() ? null : register(project, toHostPath(dir), selected.stream().map(ServiceInfo::name).toList());
+        return new ApplyResponse(overlayHost, agent, upPs, upSh, commands, warnings, projectId, overlayText);
     }
 
     private String buildOverlay(List<ServiceInfo> selected, Map<String, Object> services, String mode, boolean agent,
-                                List<String> warnings) {
+                                List<String> warnings, Path workDir, String composeFileName) {
         StringBuilder sb = new StringBuilder("# Generated by ORION Connect. Safe to delete (or use the Disconnect button).\nservices:\n");
         boolean needsOrionNet = false;
         Set<String> injected = new LinkedHashSet<>();
         for (ServiceInfo s : selected) {
             Map<String, Object> def = asMap(services.get(s.name()));
-            boolean useOrionNet = "orion-network".equals(mode) && !s.collision();
+            ComposeModel.Svc model = ComposeModel.load(workDir).find(composeFileName, s.name());
+            Path buildDir = buildDirOf(def, workDir);
+            String dockerfile = dockerfileOf(def);
+            if (buildDir == null && def.get("build") != null && List.of("java", "node", "python").contains(s.runtime())) {
+                warnings.add("'" + s.name() + "' builds from outside the connected folder, so ORION cannot read the ENV lines of its Dockerfile. "
+                        + "If that image sets JAVA_TOOL_OPTIONS / NODE_OPTIONS / PYTHONPATH, put the value in the compose 'environment' so it is kept.");
+            }
+            String netMode = def.get("network_mode") == null ? "" : String.valueOf(def.get("network_mode")).trim();
+            boolean customNet = !netMode.isEmpty();   // Compose rejects networks / extra_hosts next to network_mode
+            boolean useOrionNet = "orion-network".equals(mode) && !s.collision() && !customNet;
             if ("orion-network".equals(mode) && s.collision()) {
                 warnings.add("'" + s.name() + "' has the same name as an ORION service, so it uses host.docker.internal instead of the orion network (avoids DNS clashes).");
             }
-            if (def.get("network_mode") != null) {
-                warnings.add("'" + s.name() + "' sets network_mode; if it is 'host', point OTEL_EXPORTER_OTLP_ENDPOINT to http://localhost:" + props.collectorPort() + ".");
+            if (customNet) {
+                warnings.add("'" + s.name() + "' sets network_mode: " + netMode + ". ORION adds no networks/extra_hosts to it (Compose rejects them). "
+                        + ("host".equalsIgnoreCase(netMode)
+                        ? "The exporter points to http://localhost:" + props.collectorPort() + "."
+                        : "The exporter points to host.docker.internal; on Linux without Docker Desktop set OTEL_EXPORTER_OTLP_ENDPOINT to an address of the Docker host."));
             }
             needsOrionNet |= useOrionNet;
-            String endpoint = useOrionNet ? "http://otel-collector:4318" : "http://host.docker.internal:" + props.collectorPort();
+            String endpoint = useOrionNet ? "http://otel-collector:4318"
+                    : "host".equalsIgnoreCase(netMode) ? "http://localhost:" + props.collectorPort()
+                    : "http://host.docker.internal:" + props.collectorPort();
 
             sb.append("  ").append(s.name()).append(":\n    environment:\n");
             env(sb, "OTEL_SERVICE_NAME", s.name());
@@ -464,24 +578,24 @@ public class ConnectService {
 
             String rt = s.runtime();
             if ("java".equals(rt) && agent) {
-                String existing = existingEnv(def, "JAVA_TOOL_OPTIONS");
+                String existing = inherited(def, model, buildDir, dockerfile, "JAVA_TOOL_OPTIONS", s.name(), warnings);
                 env(sb, "JAVA_TOOL_OPTIONS", "-javaagent:/orion/" + AGENT_JAR + (existing.isBlank() ? "" : " " + existing));
-                env(sb, "OTEL_JAVA_EXPERIMENTAL_SPAN_STACKTRACE_MIN_DURATION", "20ms");   // call-site stack only on spans >= 20 ms
+                env(sb, "OTEL_JAVA_EXPERIMENTAL_SPAN_STACKTRACE_MIN_DURATION", props.javaStacktraceMinDuration());
                 sb.append("    volumes:\n      - ./").append(AGENT_DIR).append('/').append(AGENT_JAR).append(":/orion/").append(AGENT_JAR).append(":ro\n");
             } else if ("node".equals(rt)) {
-                String ex = existingEnv(def, "NODE_OPTIONS");
+                String ex = inherited(def, model, buildDir, dockerfile, "NODE_OPTIONS", s.name(), warnings);
                 env(sb, "NODE_OPTIONS", "--enable-source-maps --require " + AUTO_DIR + "/autoinstrumentation.js" + (ex.isBlank() ? "" : " " + ex));
                 injectAgentVolume(sb, rt);
                 injected.add(rt);
             } else if ("python".equals(rt)) {
-                String ex = existingEnv(def, "PYTHONPATH");
+                String ex = inherited(def, model, buildDir, dockerfile, "PYTHONPATH", s.name(), warnings);
                 env(sb, "PYTHONPATH", AUTO_DIR + "/opentelemetry/instrumentation/auto_instrumentation:" + AUTO_DIR + (ex.isBlank() ? "" : ":" + ex));
                 injectAgentVolume(sb, rt);
                 injected.add(rt);
             } else if ("dotnet".equals(rt)) {
                 env(sb, "CORECLR_ENABLE_PROFILING", "1");
                 env(sb, "CORECLR_PROFILER", "{918728DD-259F-4A6A-AC2B-B85E1B658318}");
-                env(sb, "CORECLR_PROFILER_PATH", AUTO_DIR + "/linux-x64/OpenTelemetry.AutoInstrumentation.Native.so");
+                env(sb, "CORECLR_PROFILER_PATH", AUTO_DIR + "/" + dotnetPlatform(s, buildDir, dockerfile) + "/OpenTelemetry.AutoInstrumentation.Native.so");
                 env(sb, "DOTNET_STARTUP_HOOKS", AUTO_DIR + "/net/OpenTelemetry.AutoInstrumentation.StartupHook.dll");
                 env(sb, "DOTNET_ADDITIONAL_DEPS", AUTO_DIR + "/AdditionalDeps");
                 env(sb, "DOTNET_SHARED_STORE", AUTO_DIR + "/store");
@@ -490,6 +604,8 @@ public class ConnectService {
                 injected.add(rt);
             } else if ("java".equals(rt)) {
                 warnings.add("'" + s.name() + "' is a Java service but the agent was not installed (option off or download failed), so it will NOT send traces. Tick \"Install the OpenTelemetry Java agent\" and apply again.");
+            } else if ("web".equals(rt)) {
+                warnings.add("'" + s.name() + "' is a browser app: nothing in your project or its container changes. Open it through the ORION address shown below and telemetry is added while the page loads.");
             } else {
                 warnings.add("'" + s.name() + "' (" + rt + ") has no zero-code agent: add the OpenTelemetry SDK. The overlay only sets the OTEL_* variables.");
             }
@@ -498,7 +614,7 @@ public class ConnectService {
                 sb.append("    networks:\n");
                 if (def.get("networks") == null) sb.append("      default: {}\n");
                 sb.append("      orion: {}\n");
-            } else {
+            } else if (!customNet) {
                 sb.append("    extra_hosts:\n      - \"host.docker.internal:host-gateway\"\n");
             }
         }
@@ -518,6 +634,25 @@ public class ConnectService {
             sb.append("networks:\n  orion:\n    external: true\n    name: ").append(yq(props.orionNetwork())).append('\n');
         }
         return sb.toString();
+    }
+
+    /** Folder of the auto-instrumentation image that matches the container: CPU of this Docker host, "musl" when the final stage is Alpine. */
+    private String dotnetPlatform(ServiceInfo s, Path buildDir, String dockerfile) {
+        if (!props.dotnetPlatform().isBlank()) return props.dotnetPlatform().trim();   // explicit override wins (e.g. amd64 image under emulation)
+        String arch = System.getProperty("os.arch", "").toLowerCase(Locale.ROOT);
+        String cpu = arch.contains("aarch64") || arch.contains("arm64") ? "arm64" : "x64";
+        boolean musl = s.image() != null && s.image().toLowerCase(Locale.ROOT).contains("alpine");
+        if (buildDir != null) {
+            Path df = buildDir.resolve(dockerfile == null || dockerfile.isBlank() ? "Dockerfile" : dockerfile).normalize();
+            String text = df.startsWith(buildDir) && Files.isRegularFile(df, LinkOption.NOFOLLOW_LINKS) ? ProjectTree.read(df, 300_000) : null;
+            if (text != null) {
+                for (String line : text.split("\\R")) {
+                    String t = line.trim().toLowerCase(Locale.ROOT);
+                    if (t.startsWith("from ")) musl = t.contains("alpine");   // the LAST stage is what ships
+                }
+            }
+        }
+        return "linux-" + (musl ? "musl-" : "") + cpu;
     }
 
     private static void injectAgentVolume(StringBuilder sb, String rt) {
@@ -551,6 +686,62 @@ public class ConnectService {
             }
         }
         return "";
+    }
+
+    private static Path buildDirOf(Map<String, Object> def, Path workDir) {
+        Object b = def.get("build");
+        String ctx = b instanceof String s ? s : (b instanceof Map<?, ?> bm && bm.get("context") != null ? String.valueOf(bm.get("context")) : null);
+        if (ctx == null) return null;
+        Path p = workDir.resolve(ComposeModel.interp(ctx)).normalize();
+        return p.startsWith(workDir) && realInside(workDir, p) ? p : null;   // never read outside the connected folder
+    }
+
+    private static String dockerfileOf(Map<String, Object> def) {
+        return def.get("build") instanceof Map<?, ?> bm && bm.get("dockerfile") != null ? String.valueOf(bm.get("dockerfile")) : null;
+    }
+
+    /** Last ENV value of {@code key} in the Dockerfile (the final build stage wins). Handles ENV K=V ..., ENV K V and line continuations. */
+    static String dockerfileEnv(Path buildDir, String dockerfile, String key) {
+        if (buildDir == null) return "";
+        Path df = buildDir.resolve(dockerfile == null || dockerfile.isBlank() ? "Dockerfile" : dockerfile).normalize();
+        if (!df.startsWith(buildDir) || !Files.isRegularFile(df, LinkOption.NOFOLLOW_LINKS)) return "";
+        String text = ProjectTree.read(df, 300_000);
+        if (text == null) return "";
+        text = text.replaceAll("\\\\\\r?\\n", " ");   // join "ENV A=1 \" continuation lines
+        Pattern kv = Pattern.compile("(?<![\\w.-])" + Pattern.quote(key) + "=(?:\"([^\"]*)\"|'([^']*)'|(\\S+))");
+        Pattern legacy = Pattern.compile("^ENV\\s+" + Pattern.quote(key) + "\\s+(.+)$", Pattern.CASE_INSENSITIVE);
+        String found = "";
+        for (String raw : text.split("\\R")) {
+            String t = raw.trim();
+            if (!t.regionMatches(true, 0, "ENV", 0, 3) || t.length() < 5 || !Character.isWhitespace(t.charAt(3))) continue;
+            Matcher m = kv.matcher(t);
+            if (m.find()) {
+                found = m.group(1) != null ? m.group(1) : m.group(2) != null ? m.group(2) : m.group(3);
+                continue;
+            }
+            Matcher o = legacy.matcher(t);
+            if (o.find()) found = o.group(1).trim().replaceAll("^[\"']|[\"']$", "");
+        }
+        return found.trim();
+    }
+
+    /**
+     * The value the container would have WITHOUT ORION, so the overlay can extend it instead of replacing it:
+     * compose 'environment' first, then an env_file, then the image's own Dockerfile ENV.
+     */
+    private static String inherited(Map<String, Object> def, ComposeModel.Svc model, Path buildDir, String dockerfile,
+                                    String key, String service, List<String> warnings) {
+        String fromCompose = existingEnv(def, key);
+        if (!fromCompose.isBlank()) return fromCompose;
+        String v = model == null ? "" : model.env().getOrDefault(key, "");
+        String source = "an env_file";
+        if (v.isBlank()) {
+            v = dockerfileEnv(buildDir, dockerfile, key);
+            source = "its Dockerfile";
+        }
+        if (v.isBlank()) return "";
+        warnings.add("'" + service + "' sets " + key + " in " + source + ": ORION kept that value and added its own agent next to it.");
+        return v.replace("$", "$$");   // compose would otherwise interpolate a literal $ in the value
     }
 
     /** Docker Compose merges "<default name>.override.<ext>" automatically, for the four default file names only. */
@@ -612,7 +803,9 @@ public class ConnectService {
     public LocalSetupResponse localSetup() {
         Path root;
         try {
-            root = Path.of(props.workspaceRoot()).toRealPath();
+            List<ConnectProperties.Root> active = activeRoots();
+            if (active.isEmpty()) throw new IOException("no mounted folder");
+            root = Path.of(active.get(0).container()).toRealPath();
         } catch (IOException e) {
             throw new IllegalArgumentException("Workspace is not mounted. Set ORION_WORKSPACE_HOST_DIR in .env and recreate ingestion-core.");
         }
@@ -628,7 +821,7 @@ public class ConnectService {
         String[][] vars = {
                 {"OTEL_EXPORTER_OTLP_ENDPOINT", ep}, {"OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf"},
                 {"OTEL_METRICS_EXPORTER", "none"}, {"OTEL_LOGS_EXPORTER", "none"},
-                {"OTEL_JAVA_EXPERIMENTAL_SPAN_STACKTRACE_MIN_DURATION", "20ms"}};
+                {"OTEL_JAVA_EXPERIMENTAL_SPAN_STACKTRACE_MIN_DURATION", props.javaStacktraceMinDuration()}};
         StringBuilder in = new StringBuilder();
         StringBuilder names = new StringBuilder();
         StringBuilder sh = new StringBuilder("cat >> ~/.profile <<'EOF'\n# >>> ORION\n");
@@ -655,7 +848,10 @@ public class ConnectService {
     private boolean installAgent(Path workDir, List<String> warnings) {
         Path jar = workDir.resolve(AGENT_DIR).resolve(AGENT_JAR);
         try {
-            if (Files.isRegularFile(jar) && Files.size(jar) > 1_000_000) return true;
+            String pinned = props.javaAgentSha256().trim().toLowerCase(Locale.ROOT);
+            // an existing jar is trusted only if it matches the pinned hash (or verification was explicitly waived)
+            if (Files.isRegularFile(jar) && Files.size(jar) > 1_000_000
+                    && (pinned.isEmpty() ? props.allowUnverifiedAgent() : pinned.equals(sha256File(jar)))) return true;
             Files.createDirectories(jar.getParent());
             Path tmp = jar.resolveSibling(AGENT_JAR + ".part");
             HttpResponse<Path> res = http.send(
@@ -674,8 +870,13 @@ public class ConnectService {
                     warnings.add("Java agent checksum mismatch (expected " + expected + ", got " + actual + "). Not installed.");
                     return false;
                 }
+            } else if (!props.allowUnverifiedAgent()) {
+                Files.deleteIfExists(tmp);
+                warnings.add("No checksum is configured, so the Java agent was NOT installed. Set ORION_CONNECT_JAVA_AGENT_SHA256 "
+                        + "(output of: curl -sL <agent url> | sha256sum), or ORION_CONNECT_ALLOW_UNVERIFIED_AGENT=true on a throw-away dev machine.");
+                return false;
             } else {
-                warnings.add("The Java agent was downloaded without checksum verification. Pin ORION_CONNECT_JAVA_AGENT_URL to a release and set ORION_CONNECT_JAVA_AGENT_SHA256.");
+                warnings.add("DEV ONLY: the Java agent was installed without checksum verification (ORION_CONNECT_ALLOW_UNVERIFIED_AGENT=true).");
             }
             Files.move(tmp, jar, StandardCopyOption.REPLACE_EXISTING);
             return true;
@@ -689,16 +890,44 @@ public class ConnectService {
 
     private static String sha256File(Path p) throws IOException {
         try (var in = Files.newInputStream(p)) {
-            var md = java.security.MessageDigest.getInstance("SHA-256");
+            var md = MessageDigest.getInstance("SHA-256");
             byte[] buf = new byte[8192];
             for (int n; (n = in.read(buf)) > 0; ) md.update(buf, 0, n);
             return HexFormat.of().formatHex(md.digest());
-        } catch (java.security.NoSuchAlgorithmException e) {
+        } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
         }
     }
 
-    private LaunchCommand launch(ServiceInfo s, String hostDir, String sep) {
+    private static final Pattern PORT_FLAG = Pattern.compile("(?:--port|-p)[ =](\\d{2,5})");
+
+    /** Host port of a browser app: published compose port, else a flag or the framework default. 0 = unknown. */
+    private int guessWebPort(ServiceInfo s, Path dir, Path workDir, boolean bare) {
+        if (!bare) {
+            ComposeModel.Svc svc = ComposeModel.load(workDir).services.get(s.name());
+            if (svc != null && !svc.published().isEmpty()) return svc.published().iterator().next();
+        }
+        Path folder = workDir;
+        if (bare) {
+            try (Stream<Path> kids = Files.list(dir)) {
+                folder = kids.filter(p -> Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)
+                        && sanitize(p.getFileName().toString()).equals(s.name())).findFirst().orElse(dir);
+            } catch (IOException e) {
+                folder = dir;
+            }
+        }
+        String pkg = ProjectTree.read(folder.resolve("package.json"), 200_000);
+        if (pkg == null) return 0;
+        Matcher m = PORT_FLAG.matcher(pkg);
+        if (m.find()) return Integer.parseInt(m.group(1));
+        if (pkg.contains("\"vite\"")) return 5173;
+        if (pkg.contains("\"@angular/cli\"")) return 4200;
+        if (pkg.contains("\"react-scripts\"") || pkg.contains("\"next\"") || pkg.contains("\"nuxt\"")) return 3000;
+        if (pkg.contains("\"vue-cli-service\"") || pkg.contains("\"@vue/cli-service\"")) return 8080;
+        return 0;
+    }
+
+    private LaunchCommand launch(ServiceInfo s, String hostDir, String sep, int webPort) {
         String ep = "http://localhost:" + props.collectorPort();
         String jar = hostDir + sep + AGENT_DIR + sep + AGENT_JAR;
         String psEnv = "$env:OTEL_SERVICE_NAME=\"" + s.name() + "\"; $env:OTEL_EXPORTER_OTLP_ENDPOINT=\"" + ep
@@ -728,8 +957,15 @@ public class ConnectService {
                     "Add the OpenTelemetry Go SDK (go.opentelemetry.io/otel, otlptracehttp, otelhttp). The variables above configure the exporter. For exact code locations record errors with span.RecordError(err, trace.WithStackTrace(true)).");
             case "rust" -> new LaunchCommand(s.name(), "rust", psEnv.trim(), shEnv.trim(),
                     "Add tracing, tracing-opentelemetry and opentelemetry-otlp (http-proto). tracing-opentelemetry already adds code.filepath and code.lineno to spans, which ORION uses to point at the exact line.");
-            case "web" -> new LaunchCommand(s.name(), "web", "", "",
-                    "Browser app: use the OpenTelemetry Web SDK with the OTLP/HTTP exporter to " + ep + "/v1/traces (the collector allows localhost origins). Set service.name in the SDK resource; OTEL_* variables do not apply in a browser. Source locations work in dev mode (Vite); production bundles need source maps.");
+            case "web" -> {
+                int port = webPort > 0 ? webPort : 5173;
+                String host = s.name().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_-]", "-");
+                String url = "http://" + host + "." + port + ".web.localhost:" + props.webInjectPort();
+                yield new LaunchCommand(s.name(), "web", url, url,
+                        "Open your app at this address instead of its usual one (start it as you always do). ORION adds its telemetry script while the page loads, so no file of your project changes. "
+                                + (webPort > 0 ? "" : "The port could not be detected (5173 assumed): if your app listens elsewhere, replace the number between the dots. ")
+                                + "If the page calls a backend on another origin that restricts CORS, that backend must also allow this address.");
+            }
             default -> new LaunchCommand(s.name(), s.runtime(), psEnv.trim(), shEnv.trim(),
                     "No zero-code agent for this runtime: add the OpenTelemetry SDK (https://opentelemetry.io/docs/languages/) and export OTLP/HTTP to the endpoint above.");
         };
@@ -749,7 +985,47 @@ public class ConnectService {
         return projectService.createProject(new CreateProjectRequest(name, project, "Connected via ORION Connect", hostDir, names)).id();
     }
 
-    // ---------------------------------------------------------------------------------------------------- detach
+    /** Keeps ORION's generated files out of `git status` via .git/info/exclude (local, untracked): no tracked file changes. */
+    public static void excludeFromGit(Path workDir, List<String> names) {
+        try {
+            Path root = null;
+            Path d = workDir;
+            for (int i = 0; d != null && i < 8; i++, d = d.getParent()) {
+                if (Files.isDirectory(d.resolve(".git"), LinkOption.NOFOLLOW_LINKS)) { root = d; break; }
+            }
+            if (root == null) return;
+            String rel = root.relativize(workDir).toString().replace('\\', '/');
+            String prefix = rel.isEmpty() ? "/" : "/" + rel + "/";
+            Path file = root.resolve(".git").resolve("info").resolve("exclude");
+            Files.createDirectories(file.getParent());
+            String existing = Files.isRegularFile(file) ? Files.readString(file) : "";
+            List<String> have = Arrays.asList(existing.split("\\R"));
+            StringBuilder add = new StringBuilder();
+            for (String n : names) if (!have.contains(prefix + n)) add.append(prefix).append(n).append('\n');
+            if (add.length() == 0) return;
+            String sep = existing.isEmpty() || existing.endsWith("\n") ? "" : "\n";
+            Files.writeString(file, existing + sep + add);
+        } catch (IOException | RuntimeException e) {
+            log.debug("Could not update .git/info/exclude: {}", e.getMessage());
+        }
+    }
+
+    /** Zero-code-instrumentable compose services of this project that were never selected when it was connected. */
+    public List<String> unconnectedServices(String repoPath, String project, Collection<String> connected) throws IOException {
+        Set<String> have = new HashSet<>();
+        connected.forEach(s -> have.add(s.trim().toLowerCase(Locale.ROOT)));
+        List<String> out = new ArrayList<>();
+        for (ComposeInfo c : scan(repoPath).composeFiles()) {
+            if (!c.project().equals(project)) continue;
+            for (ServiceInfo s : c.services()) {
+                boolean zeroCode = List.of("java", "node", "python", "dotnet").contains(s.runtime());
+                if (zeroCode && !s.protectedService() && !have.contains(s.name().toLowerCase(Locale.ROOT))) out.add(s.name());
+            }
+        }
+        return out;
+    }
+
+    // detach
 
     /** Removes the generated overlay, then wipes everything ORION knows about the project (row, findings, incidents, topology). */
     public Map<String, Object> forgetProject(Long id) {
