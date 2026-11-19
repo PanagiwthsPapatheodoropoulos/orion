@@ -52,6 +52,9 @@ public class AdminThresholdController {
     public ResponseEntity<ServiceThresholds> updateThresholds(
             @PathVariable String service,
             @Valid @RequestBody ServiceThresholds req) {
+        if (!service.matches("[A-Za-z0-9_.:-]{1,100}")) {
+            throw new IllegalArgumentException("service name may only contain letters, digits and _ . : - (max 100 chars)");
+        }
         thresholdService.updateThresholds(service, req);
         return ResponseEntity.ok(thresholdService.getThresholds(service));
     }

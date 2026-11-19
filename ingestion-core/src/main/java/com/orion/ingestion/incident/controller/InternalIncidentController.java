@@ -9,6 +9,7 @@ import org.springframework.web.bind.annotation.*;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import com.orion.ingestion.findings.service.FindingNotifier;
 
 @Slf4j
 @RestController
@@ -17,12 +18,12 @@ public class InternalIncidentController {
 
     private final StringRedisTemplate redis;
     private final String sharedSecret;
-    private final com.orion.ingestion.findings.service.FindingNotifier notifier;
+    private final FindingNotifier notifier;
     private final com.fasterxml.jackson.databind.ObjectMapper mapper;
 
     public InternalIncidentController(StringRedisTemplate redis,
                                       @Value("${orion.internal.shared-secret}") String sharedSecret,
-                                      com.orion.ingestion.findings.service.FindingNotifier notifier,
+                                      FindingNotifier notifier,
                                       com.fasterxml.jackson.databind.ObjectMapper mapper) {
         this.redis = redis;
         this.sharedSecret = sharedSecret;

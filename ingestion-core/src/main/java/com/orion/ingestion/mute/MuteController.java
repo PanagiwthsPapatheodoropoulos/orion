@@ -37,8 +37,9 @@ public class MuteController {
             while (keys.hasNext() && out.size() < 200) {
                 String key = keys.next();
                 Long ttl = redis.getExpire(key);
+                if (ttl == null || ttl == -2L) continue;   // expired between SCAN and TTL: never list a dead window
                 out.add(Map.of("service", key.substring(PREFIX.length()),
-                        "secondsLeft", ttl == null ? -1L : ttl,
+                        "secondsLeft", ttl,
                         "reason", Objects.toString(redis.opsForValue().get(key), "")));
             }
         }

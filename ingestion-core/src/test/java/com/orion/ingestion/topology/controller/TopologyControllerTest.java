@@ -17,6 +17,7 @@ import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import java.util.List;
 
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -31,7 +32,7 @@ class TopologyControllerTest {
     void shouldReturnLiveTopology() throws Exception {
         when(topologyService.getLiveTopology()).thenReturn(Map.of(
                 "nodes", Set.of("checkout-api", "payment-service"),
-                "edges", java.util.List.of(Map.of("source", "checkout-api", "target", "payment-service"))
+                "edges", List.of(Map.of("source", "checkout-api", "target", "payment-service"))
         ));
 
         mockMvc.perform(get("/api/topology"))

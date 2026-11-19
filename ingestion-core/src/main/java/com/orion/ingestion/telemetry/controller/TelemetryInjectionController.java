@@ -23,6 +23,7 @@ import java.util.*;
 import java.util.concurrent.ThreadLocalRandom;
 
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 
 @Slf4j
 @Tag(name = "Telemetry Studio", description = "Dynamic OpenTelemetry traffic injection and incident simulation")
@@ -30,7 +31,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 @RequestMapping("/api/telemetry")
 @RequiredArgsConstructor
 @PreAuthorize("hasAnyRole('ADMIN','OPERATOR')")
-@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+@ConditionalOnProperty(
         name = "orion.telemetry-studio.enabled", havingValue = "true", matchIfMissing = true)
 public class TelemetryInjectionController {
 
@@ -47,20 +48,17 @@ public class TelemetryInjectionController {
     @ApiResponse(responseCode = "200", description = "Traces successfully dispatched to OpenTelemetry Collector")
     @PostMapping("/inject")
     public ResponseEntity<?> injectTelemetry(@RequestBody InjectRequest req) {
-        String source = (req.sourceService() != null && !req.sourceService().isBlank())
-                ? req.sourceService().trim()
-                : "api-gateway";
-        String target = (req.targetService() != null && !req.targetService().isBlank())
-                ? req.targetService().trim()
-                : "checkout-service";
+        String source = req.sourceService() == null ? "" : req.sourceService().trim();
+        String target = req.targetService() == null ? "" : req.targetService().trim();
+        if (source.isEmpty() || target.isEmpty()) {
+            return ResponseEntity.badRequest().body(Map.of("error", "sourceService and targetService are required: pick them from the discovered topology"));
+        }
         String downstream = (req.downstreamService() != null && !req.downstreamService().isBlank())
                 ? req.downstreamService().trim()
                 : null;
-        String route = (req.route() != null && !req.route().isBlank())
-                ? req.route().trim()
-                : "/api/v1/orders";
+        String route = (req.route() != null && !req.route().isBlank()) ? req.route().trim() : "/";
 
-        for (String n : java.util.Arrays.asList(source, target, downstream)) {
+        for (String n : Arrays.asList(source, target, downstream)) {
             if (n != null && !n.matches("[A-Za-z0-9_.:-]{1,100}")) {
                 return ResponseEntity.badRequest().body(Map.of("error", "service names may only contain letters, digits and _ . : - (max 100 chars)"));
             }
@@ -141,10 +139,10 @@ public class TelemetryInjectionController {
             List<Map<String, Object>> targetSpans = new ArrayList<>();
             targetSpans.add(createSpan(
                     traceId, targetServerSpanId, clientSpanId,
-                    "POST /process", 2, // SPAN_KIND_SERVER
+                    "GET " + route, 2, // SPAN_KIND_SERVER
                     startNano + 1_500_000L, endNano - 1_500_000L,
                     List.of(
-                            createAttr("http.route", "/process"),
+                            createAttr("http.route", route),
                             createAttr("http.status_code", httpStatus)
                     ),
                     statusCode
@@ -194,6 +192,11 @@ public class TelemetryInjectionController {
 
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
 
+            if (response.statusCode() / 100 != 2) {
+                log.warn("OTel Collector refused the injected traces: HTTP {}", response.statusCode());
+                return ResponseEntity.status(HttpStatus.BAD_GATEWAY)
+                        .body(Map.of("error", "The OTel Collector rejected the traces (HTTP " + response.statusCode() + ")"));
+            }
             log.info("Injected {} traces (scenario={}, errors={}, otelStatus={})",
                     count, scenario, errorsInjected, response.statusCode());
 

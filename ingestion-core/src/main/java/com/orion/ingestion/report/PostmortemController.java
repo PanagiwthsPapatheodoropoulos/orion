@@ -27,6 +27,7 @@ public class PostmortemController {
 
     @Value("${orion.rca.base-url:http://rca-worker:8000}") private String rcaBase;
     @Value("${orion.rca.report-timeout-seconds:20}") private int timeoutSeconds;
+    @Value("${orion.internal.shared-secret}") private String internalSecret;
 
     /** Top root-cause services over the last N days (DuckDB over the S3 lakehouse, served by the RCA worker). */
     @GetMapping("/postmortem")
@@ -37,7 +38,8 @@ public class PostmortemController {
         URI uri = URI.create(rcaBase.replaceAll("/+$", "") + "/api/postmortem/summary?days=" + d + "&limit=" + l);
         try {
             HttpResponse<String> res = http.send(
-                    HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(timeoutSeconds)).GET().build(),
+                    HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(timeoutSeconds))
+                            .header("X-Orion-Internal-Secret", internalSecret).GET().build(),
                     HttpResponse.BodyHandlers.ofString());
             if (res.statusCode() != 200) {
                 throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "RCA worker answered HTTP " + res.statusCode());

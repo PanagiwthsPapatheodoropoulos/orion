@@ -14,6 +14,11 @@ import org.springframework.stereotype.Service;
 import java.time.Instant;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import com.orion.ingestion.config.AnomalyProperties;
+import org.springframework.data.redis.core.RedisCallback;
+import org.springframework.data.redis.serializer.RedisSerializer;
+import java.util.Set;
+import java.util.TreeMap;
 
 @Slf4j
 @Service
@@ -23,8 +28,9 @@ public class ThresholdConfigService {
     private final ThresholdRepository repository;
     private final ThresholdMapper thresholdMapper;
     private final StringRedisTemplate redis;
-    private final com.orion.ingestion.config.AnomalyProperties anomalyProps;
+    private final AnomalyProperties anomalyProps;
     private volatile Map<String, ServiceThresholds> snapshot = Map.of();
+    private volatile long lastMirrorMs;
     private static final ServiceThresholds FALLBACK = new ServiceThresholds(0.05, 1500.0, 60);
 
     @Scheduled(fixedDelayString = "${orion.thresholds.refresh-ms:5000}")
@@ -34,8 +40,13 @@ public class ThresholdConfigService {
             for (ThresholdEntity entity : repository.findAll()) {
                 map.put(entity.getServiceName(), thresholdMapper.toDto(entity));
             }
+            boolean changed = !map.equals(this.snapshot);
             this.snapshot = map;
-            mirrorToRedis(map);
+            long now = System.currentTimeMillis();
+            if (changed || now - lastMirrorMs > 60_000) {   // still self-heals after a Redis restart
+                mirrorToRedis(map);
+                lastMirrorMs = now;
+            }
         } catch (Exception e) {
             log.error("Threshold refresh failed, keeping previous snapshot: {}", e.getMessage());
         }
@@ -44,9 +55,9 @@ public class ThresholdConfigService {
     private void mirrorToRedis(Map<String, ServiceThresholds> map) {
         if (map.isEmpty()) return;
         try {
-            org.springframework.data.redis.serializer.RedisSerializer<String> ser = redis.getStringSerializer();
+            RedisSerializer<String> ser = redis.getStringSerializer();
             byte[] key = ser.serialize(MetricsKeys.THRESHOLDS_HASH);
-            redis.executePipelined((org.springframework.data.redis.core.RedisCallback<Object>) c -> {
+            redis.executePipelined((RedisCallback<Object>) c -> {
                 map.forEach((k, v) -> {
                     byte[] f = ser.serialize(k);
                     byte[] val = ser.serialize(v.errorRateThreshold() + "," + v.p99LatencyThresholdMs() + "," + v.windowSeconds());
@@ -54,13 +65,17 @@ public class ThresholdConfigService {
                 });
                 return null;
             });
+            // an override deleted on another replica must disappear here too, or the RCA worker keeps using it for ever
+            Set<Object> existing = redis.opsForHash().keys(MetricsKeys.THRESHOLDS_HASH);
+            Object[] stale = existing.stream().filter(k -> !map.containsKey(String.valueOf(k))).toArray();
+            if (stale.length > 0) redis.opsForHash().delete(MetricsKeys.THRESHOLDS_HASH, stale);
         } catch (Exception e) {
             log.warn("Threshold mirror to Redis failed: {}", e.getMessage());
         }
     }
 
     public Map<String, ServiceThresholds> all() {
-        return new java.util.TreeMap<>(snapshot);
+        return new TreeMap<>(snapshot);
     }
 
     public void removeThresholds(String serviceName) {

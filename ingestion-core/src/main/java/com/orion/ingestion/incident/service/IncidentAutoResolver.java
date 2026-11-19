@@ -20,6 +20,8 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.Map;
+import com.orion.ingestion.config.RuntimeSettings;
+import org.springframework.beans.factory.annotation.Autowired;
 
 /** Closes OPEN incidents whose services have stopped firing anomalies, so the incident list does not rot. */
 @Slf4j
@@ -64,8 +66,8 @@ public class IncidentAutoResolver {
         }
     }
 
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    private com.orion.ingestion.config.RuntimeSettings settings;
+    @Autowired(required = false)
+    private RuntimeSettings settings;
 
     private long quiet() {
         return settings != null ? settings.integer("incidents.quietSeconds", (int) quietSeconds) : quietSeconds;
