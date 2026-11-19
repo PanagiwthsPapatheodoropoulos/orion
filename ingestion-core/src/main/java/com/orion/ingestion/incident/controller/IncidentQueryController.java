@@ -22,6 +22,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import java.security.Principal;
 
 @Tag(name = "Incidents", description = "Query active/resolved incidents and mark incidents as resolved")
 @RestController
@@ -30,7 +32,7 @@ import java.util.stream.Collectors;
 public class IncidentQueryController {
 
     private final DynamoDbClient dynamoDbClient;
-    private final org.springframework.data.redis.core.StringRedisTemplate redis;
+    private final StringRedisTemplate redis;
     private final com.fasterxml.jackson.databind.ObjectMapper mapper;
 
     @Value("${orion.aws.incidents-table-name:ActiveIncidents}")
@@ -61,7 +63,7 @@ public class IncidentQueryController {
     @PostMapping("/{incidentId}/resolve")
     @PreAuthorize("hasAnyRole('ADMIN','OPERATOR')")
     @Auditable
-    public ResponseEntity<?> resolve(@PathVariable String incidentId, java.security.Principal principal) {
+    public ResponseEntity<?> resolve(@PathVariable String incidentId, Principal principal) {
         if (!incidentId.matches("[A-Za-z0-9_-]{1,64}")) {
             return ResponseEntity.badRequest().body(Map.of("error", "invalid incident id"));
         }
