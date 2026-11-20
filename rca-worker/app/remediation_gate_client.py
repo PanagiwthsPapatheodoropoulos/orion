@@ -10,7 +10,7 @@ class RemediationGateClient:
     """
     Submits remediation proposals to the Java Remediation Gate via internal HTTP API.
     Does NOT publish directly to SNS, delegating Policy-as-Code checks,
-    tamper-evident hash ledger recording, and HMAC signing to ingestion-core (§6.15).
+    tamper-evident hash ledger recording, and HMAC signing to ingestion-core.
     """
     def __init__(self, gate_url: str = None, shared_secret: str = None):
         self.gate_url = (gate_url or os.getenv("REMEDIATION_GATE_URL", "http://ingestion-core:8080")).rstrip("/")

@@ -87,7 +87,7 @@ class SqsConsumer:
             lock_key = f"orion:incident-lock:{verdict['root_cause_service']}"
             if not self.topology.try_lock(lock_key, self.dedup_ttl):
                 INCIDENTS_PROCESSED.labels(status="deduplicated").inc()
-                lock_key = None                      # το lock ανήκει σε άλλο incident, μην το ελευθερώσεις
+                lock_key = None                      # lock belongs to another incident; do not release it
                 self._delete(msg)
                 return
 
@@ -102,8 +102,8 @@ class SqsConsumer:
             SQS_PROCESSING_ERRORS.inc()
             logger.error("Failed processing message: %s", e)
             if lock_key:
-                self.topology.unlock(lock_key)       # ώστε το retry του SQS να μη γίνει dedup-drop
-            # το μήνυμα δεν διαγράφεται -> redelivery -> DLQ μετά από maxReceiveCount
+                self.topology.unlock(lock_key)       # avoid dedup-dropping the SQS retry
+            # leave message in queue for redelivery -> DLQ after maxReceiveCount
 
     def _live_policy(self) -> dict:
         """The Gate owns the policy (editable in the UI). Cached for 10 s; an empty dict means 'use the env fallbacks'."""
@@ -136,4 +136,7 @@ class SqsConsumer:
             logger.info("Auto-remediation skipped: cooldown active for %s", action["target"])
             return
         # Propose to Java Remediation Gate (Policy-as-Code will auto-approve or queue for human review)
-        self.remediation_gate_client.propose_remediation(verdict)
+        res = self.remediation_gate_client.propose_remediation(verdict)
+        if res.get("status") == "ERROR":
+            # nothing was proposed: do not keep the cooldown, or the next incident is silently suppressed for 15 minutes
+            self.topology.unlock(f"orion:remediation-lock:{action['target']}")

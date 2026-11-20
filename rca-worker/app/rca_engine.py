@@ -30,7 +30,8 @@ class RcaEngine:
             candidate_nodes, (policy or {}).get("anomalyMinSamples"))
 
         anomalous_candidates = [
-            {"service": svc, "error_rate": a["error_rate"], "calls": a["calls"], "depth": depth_map[svc]}
+            {"service": svc, "error_rate": a["error_rate"], "calls": a["calls"], "depth": depth_map[svc],
+             "origins": a.get("origins", 0)}
             for svc in candidate_nodes
             if (a := anomaly_map.get(svc)) and a.get("is_anomalous", False)
         ]
@@ -38,7 +39,7 @@ class RcaEngine:
             t = anomaly_map.get(trigger_service, {})
             anomalous_candidates = [{
                 "service": trigger_service, "error_rate": t.get("error_rate", 0.0),
-                "calls": t.get("calls", 0), "depth": 0,
+                "calls": t.get("calls", 0), "depth": 0, "origins": t.get("origins", 0),
             }]
 
         confidences = self.classifier.score(anomalous_candidates)

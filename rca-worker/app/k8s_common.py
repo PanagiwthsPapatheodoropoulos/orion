@@ -57,7 +57,8 @@ def _age(ts) -> float:
 
 
 def _mem_limit_mb(pod, container_name: str) -> int:
-    for c in pod.spec.containers or []:
+    """MiB limit of one container (regular or init). 0 means NO memory limit is set, never 'unknown'."""
+    for c in list(pod.spec.containers or []) + list(pod.spec.init_containers or []):
         if c.name == container_name:
             limits = (c.resources.limits if c.resources else None) or {}
             return parse_mem_mb(limits.get("memory"))
@@ -110,7 +111,8 @@ def inspect_service(service: str) -> dict:
 
     worst = (0, "NORMAL", "", None, None)
     for pod in pods:
-        for cs in pod.status.container_statuses or []:
+        # init containers crash-loop too (a failing migration keeps the whole pod in Init:CrashLoopBackOff)
+        for cs in list(pod.status.container_statuses or []) + list(pod.status.init_container_statuses or []):
             rank, diagnosis, reason = _verdict(cs)
             if rank > worst[0]:
                 worst = (rank, diagnosis, reason, pod, cs)

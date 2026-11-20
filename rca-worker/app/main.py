@@ -9,6 +9,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from app.incident_notifier import IncidentNotifier
 from app.incident_store import IncidentStore
+from app.lakehouse_compactor import LakehouseCompactor
 from app.lakehouse_writer import LakehouseWriter
 from app.postmortem_api import router as postmortem_router
 from app.rca_engine import RcaEngine
@@ -29,6 +30,7 @@ def _bootstrap():
             consumer = SqsConsumer(RcaEngine(topology), IncidentStore(), LakehouseWriter(),
                                    IncidentNotifier(), RemediationGateClient())
             state.update(topology=topology, consumer=consumer)
+            LakehouseCompactor(stop_event).start(topology.try_lock, topology.unlock, topology.renew_lock, topology.lock_exists)
             consumer.start()          # blocking
             return
         except Exception as e:
@@ -52,7 +54,7 @@ app.include_router(postmortem_router, prefix="/api")
 
 @app.get("/health")
 def health():
-    return {"status": "UP"}           # liveness: η διεργασία ζει
+    return {"status": "UP"}
 
 
 @app.get("/ready")

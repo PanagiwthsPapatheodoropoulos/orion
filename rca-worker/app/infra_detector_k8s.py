@@ -53,11 +53,13 @@ class K8sInfraDetector:
             logger.warning("Could not list pods for %s: %s", service, e)
             return
         for pod in pods:
-            if (pod.status.phase or "") != "Running":
+            if (pod.status.phase or "") not in ("Running", "Failed"):
                 continue
             for cs in pod.status.container_statuses or []:
-                if not (cs.state and cs.state.running):
-                    continue
+                running = bool(cs.state and cs.state.running)
+                crashed_before = bool((cs.restart_count or 0) > 0 and cs.last_state and cs.last_state.terminated)
+                if not running and not crashed_before:
+                    continue   # waiting with no history: nothing to read
                 key = f"{entry['namespace']}/{pod.metadata.name}/{cs.name}"
                 last = self._since.get(key)
                 secs = 300 if last is None else max(5, min(int(now - last) + 2, 3600))
@@ -65,7 +67,7 @@ class K8sInfraDetector:
                 try:
                     text = k8s_common.core_api().read_namespaced_pod_log(
                         pod.metadata.name, entry["namespace"], container=cs.name, since_seconds=secs, tail_lines=500,
-                        timestamps=True)
+                        timestamps=True, previous=not running)   # a crash-looping container is "waiting": its evidence is in the previous run
                 except Exception:
                     continue
                 text, newest = drop_seen(text or "", sane_cursor(self._seen.get(key), now))

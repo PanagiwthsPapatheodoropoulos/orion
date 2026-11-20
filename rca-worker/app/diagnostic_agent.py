@@ -82,7 +82,7 @@ class DiagnosticAgent:
                 result["current_memory_limit_mb"] = mem_bytes // (1024 * 1024) if mem_bytes > 0 else 0  # 0 = unlimited, never invent a limit
 
             # 3. Check for OOMKilled / Crash
-            if result["oom_killed"] or result["exit_code"] == 137:
+            if result["oom_killed"]:   # Docker's own OOMKilled flag (recent stop only); a bare exit 137 falls through to CRASH_LOOP below
                 result["diagnosis"] = "OOM_KILLED"
             elif result["status"] == "restarting" or (result["status"] in ("exited", "dead") and result["exit_code"] != 0):
                 result["diagnosis"] = "CRASH_LOOP"   # a running container with old restarts is NOT a crash loop
