@@ -8,7 +8,7 @@ def test_rca_identifies_root_cause():
         "api-gateway": [{"target": "checkout-service", "call_count": 100, "error_count": 5}],
         "checkout-service": [{"target": "payment-service", "call_count": 90, "error_count": 80}]
     }
-    # checkout: χαμηλό error rate (απλά επηρεασμένο downstream), payment: πολύ υψηλό (πραγματική πηγή)
+    # checkout has low error rate (downstream symptom); payment has high error rate (root cause)
     mock_client.get_service_anomalies_batched.return_value = {
         "api-gateway": {"is_anomalous": False, "calls": 100, "error_rate": 0.02},
         "checkout-service": {"is_anomalous": True, "calls": 100, "error_rate": 0.08},
