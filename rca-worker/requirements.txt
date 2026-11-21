@@ -8,6 +8,6 @@ numpy==1.26.4
 pyarrow==15.0.2
 duckdb==0.10.1
 prometheus-client==0.20.0
-requests==2.31.0
+requests==2.32.4
 pydantic==2.6.4
 kubernetes==29.0.0

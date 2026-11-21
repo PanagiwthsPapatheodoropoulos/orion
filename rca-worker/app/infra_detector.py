@@ -17,6 +17,7 @@ logger = logging.getLogger("orion.infra_detector")
 
 PROTECTED_PROJECTS = {p.strip() for p in os.getenv("ORION_PROTECTED_COMPOSE_PROJECTS", "orion").split(",") if p.strip()}
 USER_STOP_CODES = {0, 143}  # clean exit / SIGTERM from `docker stop`
+STACK_STOP_CODES = {0, 137, 143, 255}  # what EVERY container gets when the daemon / the laptop / `compose down` stops the whole stack
 RECENT_SECONDS = int(os.getenv("INFRA_RECENT_SECONDS", "900"))   # how long a stop still counts as a live OOM / crash
 JWT_RE = re.compile(r"eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{5,}")
 URL_CREDS_RE = re.compile(r"(?i)([a-z][a-z0-9+.-]*://)([^/\s:@]+):([^@\s/]+)@")
@@ -25,7 +26,7 @@ CLI_RE = re.compile(r"(?i)(--?[\w-]*(?:password|secret|token|api-?key)\s+)\S+")
 BEARER_RE = re.compile(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}")
 EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 
-# ---- log error detection (no tracing needed) ----
+# log error detection (no tracing needed)
 def _safe_regex(var: str):
     """A user-supplied regex from the environment; an invalid one is reported and ignored instead of crashing the detector."""
     raw = os.getenv(var) or ""
@@ -37,7 +38,6 @@ def _safe_regex(var: str):
     except re.error as e:
         logger.warning("%s is not a valid regex (%s): ignored", var, e)
         return None
-
 
 _LOG_ERR = r"\b(?:ERROR|FATAL|CRITICAL|SEVERE|PANIC)\b|Traceback \(most recent call last\)|[\w.$]+(?:Exception|Error)\b[:\s]"
 if (os.getenv("INFRA_LOG_WARN") or "false").lower() == "true":
@@ -54,11 +54,9 @@ LOG_CONT_RE = re.compile(r"^(?:\s+|Caused by:|\.\.\. \d+ more|[\w.$]+(?:Exceptio
 EXC_RE = re.compile(r"([\w.$]+(?:Exception|Error))")
 NOISE_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|0x[0-9a-fA-F]+|\d+")
 
-
 def _env_keys(var: str, defaults: list) -> list:
     extra = [k.strip() for k in (os.getenv(var) or "").split(",") if k.strip()]
     return extra + defaults          # your own field names are tried first
-
 
 # a name may be a dotted path into nested objects, e.g. "error.stack_trace"
 LEVEL_KEYS = _env_keys("INFRA_LOG_JSON_LEVEL", ["level", "levelname", "severity", "log.level", "log_level", "lvl"])
@@ -66,7 +64,6 @@ MSG_KEYS = _env_keys("INFRA_LOG_JSON_MSG", ["message", "msg", "event", "text", "
 LOGGER_KEYS = _env_keys("INFRA_LOG_JSON_LOGGER", ["logger_name", "logger", "name", "log.logger", "caller"])
 STACK_KEYS = _env_keys("INFRA_LOG_JSON_STACK", ["stack_trace", "stacktrace", "exception", "exc_info",
                                                "error.stack_trace", "error.stack", "stack", "traceback"])
-
 
 def _pick(d: dict, keys: list):
     for k in keys:
@@ -81,10 +78,8 @@ def _pick(d: dict, keys: list):
             return v
     return ""
 
-
 JSON_MAX_LINES = int(os.getenv("INFRA_LOG_JSON_MAX_LINES") or "2000")
 JSON_MAX_BYTES = int(os.getenv("INFRA_LOG_JSON_MAX_BYTES") or "200000")
-
 
 def _object_end(lines: list, i: int):
     """Index of the line where the JSON object that starts on lines[i] closes, or None.
@@ -113,7 +108,6 @@ def _object_end(lines: list, i: int):
                     return j
     return None
 
-
 def _parse_json_at(lines: list, i: int):
     """(dict, next_index) when lines[i] starts a JSON object, on one line or pretty-printed over several; else (None, i)."""
     if not lines[i].lstrip().startswith("{"):
@@ -127,13 +121,11 @@ def _parse_json_at(lines: list, i: int):
         return None, i
     return (d, end + 1) if isinstance(d, dict) else (None, i)
 
-
 def _json_level(v) -> str:
     if isinstance(v, (int, float)):                        # pino / bunyan numeric levels
         return "FATAL" if v >= 60 else "ERROR" if v >= 50 else "WARN" if v >= 40 else "INFO"
     s = str(v or "").upper()
     return {"ERR": "ERROR", "SEVERE": "ERROR", "WARNING": "WARN", "PANIC": "FATAL", "ALERT": "FATAL", "EMERGENCY": "FATAL"}.get(s, s)
-
 
 def flatten_json_logs(text: str) -> str:
     """Turns JSON logs (one object per line OR pretty-printed over several lines: Spring logstash, pino, zap, structlog,
@@ -162,14 +154,12 @@ def flatten_json_logs(text: str) -> str:
             out.extend(str(stack).splitlines())
     return "\n".join(out)
 
-
 def log_severity(blk: dict) -> str:
     if blk["exc"] or "Traceback" in blk["text"]:
         return "HIGH"
     if re.search(r"\bWARN", blk["head"]) and not re.search(r"\b(?:ERROR|FATAL|CRITICAL|SEVERE|PANIC)\b", blk["text"]):
         return "LOW"
     return "MEDIUM"
-
 
 def error_blocks(text: str, max_blocks: int = 5) -> list:
     """Groups the log into error blocks (message + stack trace) and de-duplicates them by normalised signature."""
@@ -195,7 +185,6 @@ def error_blocks(text: str, max_blocks: int = 5) -> list:
         e["count"] += 1
     return list(found.values())[:max_blocks]
 
-
 def mask(text: str, limit: int = 1500) -> str:
     text = (text or "")[-8000:]   # bounded regex work; the tail is what matters in logs
     text = JWT_RE.sub("<jwt>", text)
@@ -205,7 +194,6 @@ def mask(text: str, limit: int = 1500) -> str:
     text = BEARER_RE.sub(r"\1 <redacted>", text)
     text = EMAIL_RE.sub("<email>", text)
     return text[-limit:]
-
 
 def decode_logs(raw: bytes, tty: bool) -> str:
     """Docker multiplexes stdout/stderr with 8-byte frame headers unless the container has a TTY."""
@@ -221,14 +209,11 @@ def decode_logs(raw: bytes, tty: bool) -> str:
             return raw.decode("utf-8", errors="replace")
     return "".join(out)
 
-
 TS_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?Z? ")
-
 
 def _ts_ns(date: str, frac) -> int:
     dt = datetime.strptime(date, "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
     return int(dt.timestamp()) * 10**9 + int((frac or "0").ljust(9, "0")[:9])
-
 
 def drop_seen(text: str, last_ns):
     """Input: log text whose lines start with a runtime timestamp (Docker timestamps=1, kubectl timestamps=true).
@@ -246,9 +231,7 @@ def drop_seen(text: str, last_ns):
         out.append(line[m.end():])
     return "\n".join(out), (newest or last_ns)
 
-
 CLOCK_SKEW = int(os.getenv("INFRA_LOG_CLOCK_SKEW_SECONDS") or "30")
-
 
 def sane_cursor(last_ns, now_s: float):
     """A saved cursor that is further in the future than the allowed skew means the clock went backwards:
@@ -258,6 +241,9 @@ def sane_cursor(last_ns, now_s: float):
         return None
     return last_ns
 
+def _norm_project(name) -> str:
+    """Compose lower-cases project names and drops characters it does not allow: compare both sides the same way."""
+    return re.sub(r"[^a-z0-9_-]", "", str(name or "").lower())
 
 def _age_seconds(ts: str) -> float:
     try:
@@ -265,7 +251,6 @@ def _age_seconds(ts: str) -> float:
         return (datetime.now(timezone.utc) - dt).total_seconds()
     except Exception:
         return float("inf")
-
 
 class InfraDetector:
     def __init__(self):
@@ -277,10 +262,14 @@ class InfraDetector:
         self.mem_samples = int(os.getenv("INFRA_MEMORY_SUSTAINED_SAMPLES", "3"))
         self.restart_threshold = int(os.getenv("INFRA_RESTART_THRESHOLD", "3"))
         self.restart_window = int(os.getenv("INFRA_RESTART_WINDOW_SECONDS", "600"))
+        self.cpu_pct = float(os.getenv("INFRA_CPU_THROTTLE_PERCENT", "25"))
+        self.cpu_samples = int(os.getenv("INFRA_CPU_SUSTAINED_SAMPLES", "3"))
         self.timeout = float(os.getenv("DOCKER_PROXY_TIMEOUT_SECONDS", "5"))
         self.session = requests.Session()
         self._mem = defaultdict(lambda: deque(maxlen=10))
         self._restarts = defaultdict(lambda: deque(maxlen=60))
+        self._cpu = defaultdict(lambda: deque(maxlen=10))   # per scan: % of CPU periods that were throttled
+        self._cpu_prev: dict = {}                            # last (periods, throttled_periods) per container
         self.log_scan = os.getenv("INFRA_LOG_SCAN", "true").lower() == "true"
         self.only_registered = os.getenv("INFRA_ONLY_REGISTERED", "true").lower() == "true"
         self.projects_url = os.getenv("INGESTION_CORE_BASE", "http://ingestion-core:8080").rstrip("/") + "/api/internal/findings/monitored-projects"
@@ -289,7 +278,7 @@ class InfraDetector:
         if not self.secret:
             logger.error("ORION_INTERNAL_SHARED_SECRET is empty: findings will be rejected by ingestion-core")
 
-    # ---- docker helpers -----------------------------------------------------------------------------------
+    # docker helpers
     def _get(self, path: str, params: dict | None = None):
         r = self.session.get(f"{self.docker}{path}", params=params, timeout=self.timeout)
         r.raise_for_status()
@@ -302,15 +291,15 @@ class InfraDetector:
         except Exception:
             return ""
 
-    def _memory_mb(self, cid: str):
-        s = self._get(f"/containers/{cid}/stats", {"stream": "false", "one-shot": "true"}).json()
+    def _memory_mb(self, cid: str, stats: dict | None = None):
+        s = stats if stats is not None else self._get(f"/containers/{cid}/stats", {"stream": "false", "one-shot": "true"}).json()
         ms = s.get("memory_stats", {})
         stats = ms.get("stats", {})
         cache = stats.get("inactive_file", stats.get("total_inactive_file", stats.get("cache", 0)))
         used = max(0, ms.get("usage", 0) - cache) / 1048576
         return used, ms.get("limit", 0) / 1048576
 
-    # ---- main loop ----------------------------------------------------------------------------------------
+    # main loop
     def run_forever(self):
         logger.info("Infra detector started (interval=%ss, proxy=%s)", self.interval, self.docker)
         while True:
@@ -328,9 +317,9 @@ class InfraDetector:
         try:
             r = self.session.get(self.projects_url, timeout=self.timeout, headers={"X-Orion-Internal-Secret": self.secret})
             r.raise_for_status()
-            cached = {str(n) for n in r.json()}
+            cached = {_norm_project(n) for n in r.json()}
         except Exception as e:
-            logger.warning("Could not read the registered projects (%s): scanning every project", e)
+            logger.warning("Could not read the registered projects (%s): skipping this scan, ORION never guesses", e)
             cached = None
         self._registered = (now, cached)
         return cached
@@ -357,23 +346,97 @@ class InfraDetector:
         now = time.time()
         containers = self._get("/containers/json", {"all": "1"}).json()
         live = {c.get("Id") for c in containers}
-        for history in (self._mem, self._restarts, self._log_since):   # forget containers that no longer exist
+        for history in (self._mem, self._restarts, self._log_since, self._cpu, self._cpu_prev):   # forget containers that no longer exist
             for cid in [k for k in history if k not in live]:
                 del history[cid]
         registered = self._registered_projects(now)
+        stopped = self._stopped_stacks(containers)
         for c in containers:
             labels = c.get("Labels") or {}
             project = labels.get("com.docker.compose.project")
             if project in PROTECTED_PROJECTS:
                 continue  # never analyse or touch ORION's own stack
-            if self.only_registered and registered is not None and project not in registered:
-                continue  # terrapulse, qrify, ... are not connected to ORION: noise, not findings
+            if self.only_registered and (registered is None or _norm_project(project) not in registered):
+                continue  # not a connected app (or the registry is unreachable): never guess
             try:
-                self._inspect(c, labels, now)
+                self._inspect(c, labels, now, project in stopped)
             except Exception as e:
                 logger.warning("Inspect failed for %s: %s", c.get("Id", "")[:12], e)
+        try:
+            self._check_dependencies(containers, registered)
+        except Exception as e:
+            logger.warning("Dependency check failed: %s", e)
 
-    def _inspect(self, c: dict, labels: dict, now: float):
+    @staticmethod
+    def _exit_code(c: dict):
+        m = re.search(r"Exited \((\d+)\)", c.get("Status") or "")
+        return int(m.group(1)) if m else None
+
+    @classmethod
+    def _stopped_stacks(cls, containers: list) -> set:
+        """Compose projects whose containers are ALL down with a "the daemon / laptop / compose down stopped me" exit code.
+        That is one event, not N crashes. A crashed container next to running ones, or a one-container project, never qualifies."""
+        groups = defaultdict(list)
+        for c in containers:
+            p = (c.get("Labels") or {}).get("com.docker.compose.project")
+            if p:
+                groups[p].append(c)
+        stopped = set()
+        for project, group in groups.items():
+            if len(group) < 2 or any(c.get("State") in ("running", "restarting", "paused") for c in group):
+                continue
+            codes = [cls._exit_code(c) for c in group if c.get("State") == "exited"]
+            if codes and all(code in STACK_STOP_CODES for code in codes):
+                stopped.add(project)
+        return stopped
+
+    @staticmethod
+    def _dependency_problem(c: dict):
+        """Why this container cannot serve as a dependency right now, or None. Exit code 0 is treated as a finished job."""
+        state, status = c.get("State"), c.get("Status") or ""
+        if state in ("restarting", "dead", "paused"):
+            return state
+        if state == "exited":
+            m = re.search(r"Exited \((\d+)\)", status)
+            code = int(m.group(1)) if m else 0
+            return f"stopped (exit code {code})" if code else None
+        if state == "running" and "(unhealthy)" in status:
+            return "unhealthy"
+        return None
+
+    def _check_dependencies(self, containers: list, registered):
+        by_service = defaultdict(list)
+        for c in containers:
+            l = c.get("Labels") or {}
+            p, s = l.get("com.docker.compose.project"), l.get("com.docker.compose.service")
+            if p and s:
+                by_service[(p, s)].append(c)
+        for (project, service), group in by_service.items():
+            if project in PROTECTED_PROJECTS:
+                continue
+            if self.only_registered and registered is not None and _norm_project(project) not in registered:
+                continue
+            if not any(c.get("State") == "running" for c in group):
+                continue   # a stopped service is reported by the crash / exit checks
+            raw = (group[0].get("Labels") or {}).get("com.docker.compose.depends_on") or ""
+            for part in (x for x in raw.split(",") if x):
+                dep, _, rest = part.partition(":")
+                cond = rest.split(":")[0] or "service_started"
+                if cond == "service_completed_successfully":
+                    continue
+                replicas = by_service.get((project, dep))
+                if not replicas:
+                    continue   # profile-disabled or external: not our call
+                problems = [self._dependency_problem(r) for r in replicas]
+                if all(problems):
+                    self._report("DEPENDENCY_DOWN", "HIGH", service, f"{project}/{service}->{dep}",
+                                 f"{service} is running but its dependency {dep} is {problems[0]}",
+                                 f"'{service}' depends on '{dep}' ({cond}), which is currently {problems[0]}. "
+                                 f"Requests that need {dep} fail until it is back.",
+                                 {"dependency": dep, "dependencyState": problems[0], "condition": cond,
+                                  "composeProject": project})
+
+    def _inspect(self, c: dict, labels: dict, now: float, stack_stopped: bool = False):
         cid = c["Id"]
         info = self._get(f"/containers/{cid}/json").json()
         state, host, cfg = info.get("State", {}), info.get("HostConfig", {}), info.get("Config", {})
@@ -404,7 +467,8 @@ class InfraDetector:
         recent = restarts - hist[0][1] if restarts >= hist[0][1] else restarts
         looping = status == "restarting" or recent >= self.restart_threshold
         user_stopped = exit_code in USER_STOP_CODES or (exit_code == 137 and policy in ("", "no"))
-        crashed = status == "exited" and not user_stopped and _age_seconds(state.get("FinishedAt")) < RECENT_SECONDS
+        crashed = (status == "exited" and not user_stopped and not stack_stopped
+                   and _age_seconds(state.get("FinishedAt")) < RECENT_SECONDS)
         if looping or crashed:
             sev = "CRITICAL" if recent >= 2 * self.restart_threshold else "HIGH"
             title = f"{service} keeps restarting" if looping else f"{service} exited with code {exit_code}"
@@ -424,9 +488,16 @@ class InfraDetector:
         if self.log_scan and status == "running":
             self._scan_logs(cid, service, name, tty, base, now)
 
-        # 4) sustained memory pressure (only meaningful when a limit is set)
-        if status == "running" and limit_mb > 0:
-            used, limit = self._memory_mb(cid)
+        # 4) sustained memory pressure / CPU throttling (only meaningful when a limit is set); one stats call feeds both
+        nano, quota, period = int(host.get("NanoCpus") or 0), int(host.get("CpuQuota") or 0), int(host.get("CpuPeriod") or 0)
+        cpu_limit = round(nano / 1e9, 2) if nano else (round(quota / period, 2) if quota > 0 and period > 0 else 0)
+        stats = None
+        if status == "running" and (limit_mb > 0 or cpu_limit > 0):
+            stats = self._get(f"/containers/{cid}/stats", {"stream": "false", "one-shot": "true"}).json()
+        if stats is not None and cpu_limit > 0:
+            self._check_cpu(cid, service, name, base, stats, cpu_limit)
+        if stats is not None and limit_mb > 0:
+            used, limit = self._memory_mb(cid, stats)
             if limit > 0:
                 pct = used / limit * 100
                 h = self._mem[cid]
@@ -437,6 +508,28 @@ class InfraDetector:
                                  f"'{name}' has stayed above {self.mem_pct:.0f}% of its {limit_mb} MB limit for {self.mem_samples} consecutive scans.",
                                  {**base, "memUsageMb": round(used), "memLimitMb": round(limit), "memPercent": round(pct, 1),
                                   "logTail": self._log_tail(cid, tty)})
+
+    def _check_cpu(self, cid: str, service: str, name: str, base: dict, stats: dict, cpu_limit: float):
+        """% of CPU periods in which the cgroup was throttled, judged over several scans. Idle scans give no verdict."""
+        t = (stats.get("cpu_stats") or {}).get("throttling_data") or {}
+        periods, throttled = int(t.get("periods") or 0), int(t.get("throttled_periods") or 0)
+        prev = self._cpu_prev.get(cid)
+        self._cpu_prev[cid] = (periods, throttled)
+        if prev is None or periods < prev[0]:      # first sample, or the counters restarted with the container
+            self._cpu[cid].clear()
+            return
+        d_periods = periods - prev[0]
+        if d_periods <= 0:                          # nothing ran since the last scan
+            return
+        h = self._cpu[cid]
+        h.append((throttled - prev[1]) * 100.0 / d_periods)
+        if len(h) >= self.cpu_samples and min(list(h)[-self.cpu_samples:]) >= self.cpu_pct:
+            pct = h[-1]
+            self._report("CPU_THROTTLING", "HIGH" if pct >= 60 else "MEDIUM", service, name,
+                         f"{service} is CPU-throttled ({pct:.0f}% of periods)",
+                         f"'{name}' used its whole CPU quota ({cpu_limit} core(s)) in at least {self.cpu_pct:.0f}% of the CPU periods "
+                         f"for {self.cpu_samples} consecutive scans: requests slow down although the host may be idle.",
+                         {**base, "cpuLimit": cpu_limit, "throttledPercent": round(pct, 1)})
 
     def _report(self, ftype, severity, service, resource, title, summary, evidence):
         payload = {"type": ftype, "severity": severity, "service": service, "resource": resource,
