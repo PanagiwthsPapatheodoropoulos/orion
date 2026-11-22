@@ -13,6 +13,16 @@ logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
 ALLOWED_TARGETS = {t.strip() for t in re.split(r"[;,]", os.getenv("ALLOWED_TARGETS", "")) if t.strip()}
+# explicit opt-in set only by the dev bootstrap: an empty allowlist otherwise permits NOTHING (fail closed)
+ALLOW_ALL_TARGETS = os.getenv("ALLOW_ALL_TARGETS", "false").strip().lower() == "true"
+
+
+def target_allowed(target) -> bool:
+    if not target:
+        return False
+    if ALLOWED_TARGETS:
+        return target in ALLOWED_TARGETS
+    return ALLOW_ALL_TARGETS
 PROTECTED_PROJECTS = {p.strip() for p in os.getenv("PROTECTED_COMPOSE_PROJECTS", "orion").split(",") if p.strip()}
 SIGNING_KEY = os.getenv("ORION_REMEDIATION_SIGNING_KEY") or os.getenv("ORION_JWT_SECRET") or ""   # no default: fail closed
 GATE_URL = os.getenv("REMEDIATION_GATE_URL", "http://ingestion-core:8080").rstrip("/")
@@ -89,7 +99,7 @@ def _handle(get_client, msg: dict) -> dict:
         return {"status": "REJECTED", "reason": "invalid_signature"}
     if time.time() > float(msg.get("expires_at") or 0):
         return _fail(action_id, target, "action_expired")
-    if not target or (ALLOWED_TARGETS and target not in ALLOWED_TARGETS):
+    if not target_allowed(target):
         return _fail(action_id, target, "target_not_allowlisted", "REJECTED")
 
     params = json.loads(msg["parameters_json"])   # the exact string covered by the signature
@@ -144,5 +154,12 @@ def lambda_handler(event, context):
     results = []
     for record in event.get("Records", []):
         msg = json.loads(record.get("Sns", {}).get("Message", "{}"))
-        results.append(_handle(get_client, msg))
+        try:
+            results.append(_handle(get_client, msg))
+        except Exception as e:
+            logger.exception("Remediation executor crashed")
+            if isinstance(msg, dict) and verify_signature(msg, SIGNING_KEY):   # never report on an unauthenticated message
+                results.append(_fail(msg.get("action_id"), msg.get("service_name"), f"executor_error: {e}"))
+            else:
+                results.append({"status": "REJECTED", "reason": "executor_error"})
     return {"results": results} if results else {"status": "NO_ACTION"}

@@ -1,11 +1,11 @@
 """
-Production remediation χωρίς privileged docker.sock.
+Production Kubernetes remediation without privileged docker.sock.
 
-- Τρέχει ως Deployment (helm: remediation-handler.yaml) με δικό του ServiceAccount.
-- RBAC: ClusterRole (get/list/delete pods) + RoleBinding ΜΟΝΟ στα namespaces που εμφανίζονται στο registry (ΟΧΙ ClusterRoleBinding).
-- Registry targets (service -> namespace + label selector) από ConfigMap: ΜΟΝΗ πηγή αλήθειας, δεν υποθέτουμε labels.
-- "Restart" = pod delete· το ReplicaSet το αναδημιουργεί.
-- Σε πραγματικό AWS: IRSA role με sqs:ReceiveMessage/DeleteMessage/GetQueueUrl στο remediation queue.
+- Runs as a Deployment (helm: remediation-handler.yaml) with a dedicated ServiceAccount.
+- RBAC: ClusterRole (get/list/delete pods) + RoleBinding scoped strictly to registry namespaces.
+- Registry targets (service -> namespace + label selector) from ConfigMap as the single source of truth.
+- Restart deletes pods so the owning ReplicaSet recreates them.
+- In AWS, use an IRSA role with sqs:ReceiveMessage/DeleteMessage/GetQueueUrl on the remediation queue.
 """
 import hashlib
 import hmac
@@ -24,13 +24,21 @@ logger = logging.getLogger("orion.k8s_remediation")
 
 POLL_QUEUE_NAME = os.getenv("REMEDIATION_QUEUE_NAME", "remediation-actions-queue")
 TARGETS_CONFIG_PATH = os.getenv("REMEDIATION_TARGETS_CONFIG", "/etc/orion/remediation-targets.json")
-# Πόσα pods διαγράφονται ανά ενέργεια (default 1: αποφεύγει να πέσουν όλα τα replicas ταυτόχρονα)
+# Pods deleted per action (default 1 avoids taking down all replicas at once)
 MAX_PODS_PER_ACTION = int(os.getenv("REMEDIATION_MAX_PODS_PER_ACTION", "1"))
 GRACE_SECONDS = int(os.getenv("REMEDIATION_POD_GRACE_SECONDS", "10"))
 
 SIGNING_KEY = os.getenv("ORION_REMEDIATION_SIGNING_KEY", "")
 GATE_URL = os.getenv("REMEDIATION_GATE_URL", "http://orion-ingestion-core:8080").rstrip("/")
 INTERNAL_SECRET = os.getenv("ORION_INTERNAL_SHARED_SECRET", "")
+
+# Actions the Gate knows but that are deliberately NOT executed on Kubernetes: live Deployments are never patched
+# (a change that is not in Git is reverted by the next deploy). The finding shows the Helm / manifest change instead.
+UNSUPPORTED_ON_K8S = {
+    "INCREASE_MEMORY_LIMIT": "Raise resources.limits.memory in the Helm values / manifest: ORION never patches live Deployments.",
+    "SCALE_REPLICAS": "Scale through the HPA or the Helm values: ORION never patches live Deployments.",
+    "FLUSH_CONNECTION_POOL": "Connection pools live inside the application: there is nothing to flush from outside.",
+}
 
 _running = True
 
@@ -80,14 +88,22 @@ def verify_signature(msg: dict) -> bool:
 
 
 def report_result(action_id: str, status: str, result: dict):
+    """Retries transient failures. If every attempt fails the action stays DISPATCHED and the Gate's reaper closes it."""
     if not action_id:
         return
-    try:
-        requests.post(f"{GATE_URL}/api/remediation/internal/{action_id}/result",
-                      json={"status": status, "result": result},
-                      headers={"X-Orion-Internal-Secret": INTERNAL_SECRET}, timeout=5)
-    except Exception as e:
-        logger.warning("Could not report result for %s: %s", action_id, e)
+    url = f"{GATE_URL}/api/remediation/internal/{action_id}/result"
+    for attempt in range(3):
+        try:
+            r = requests.post(url, json={"status": status, "result": result},
+                              headers={"X-Orion-Internal-Secret": INTERNAL_SECRET}, timeout=5)
+            if r.status_code < 300 or r.status_code in (403, 404, 409):   # wrong secret / unknown / already closed: retrying is pointless
+                logger.info("Reported result for action %s (HTTP %s)", action_id, r.status_code)
+                return
+            logger.warning("Gate answered HTTP %s for action %s", r.status_code, action_id)
+        except Exception as e:
+            logger.warning("Could not report result for %s: %s", action_id, e)
+        time.sleep(1 + attempt)
+    logger.error("Giving up reporting action %s: it stays DISPATCHED until the Gate times it out", action_id)
 
 
 def restart_via_pod_delete(k8s: client.CoreV1Api, target_service: str, target_registry: dict) -> dict:
@@ -102,7 +118,7 @@ def restart_via_pod_delete(k8s: client.CoreV1Api, target_service: str, target_re
         logger.warning("No pods for %s (namespace=%s, selector=%s)", target_service, namespace, selector)
         return {"status": "NO_MATCHING_PODS", "target": target_service}
 
-    # Πρώτα τα pods που δεν είναι Ready (πιθανότερα προβληματικά), μετά τα υπόλοιπα
+    # Prioritize non-Ready pods before Ready ones
     def ready(p):
         return any(c.type == "Ready" and c.status == "True" for c in (p.status.conditions or []))
     candidates = sorted(pods.items, key=ready)[:MAX_PODS_PER_ACTION]
@@ -130,7 +146,8 @@ def handle_verdict(k8s: client.CoreV1Api, msg: dict, target_registry: dict) -> d
         res = restart_via_pod_delete(k8s, target, target_registry)
         report_result(action_id, "SUCCESS" if res.get("status") == "SUCCESS" else "FAILED", res)
         return res
-    res = {"status": "NO_ACTION", "reason": f"{action_type} has no Kubernetes executor"}
+    res = {"status": "UNSUPPORTED", "action": action_type,
+           "reason": UNSUPPORTED_ON_K8S.get(action_type, f"{action_type} has no Kubernetes executor")}
     report_result(action_id, "FAILED", res)
     return res
 
@@ -157,11 +174,18 @@ def main_loop():
         try:
             response = sqs.receive_message(QueueUrl=queue_url, MaxNumberOfMessages=5, WaitTimeSeconds=10)
             for msg in response.get("Messages", []):
-                body = json.loads(msg["Body"])
-                verdict = json.loads(body["Message"]) if "Message" in body else body
-                result = handle_verdict(k8s, verdict, _load_target_registry())   # re-read: ConfigMap updates apply live
-                logger.info("Remediation result: %s", result)
-                sqs.delete_message(QueueUrl=queue_url, ReceiptHandle=msg["ReceiptHandle"])
+                verdict = None
+                try:
+                    body = json.loads(msg["Body"])
+                    verdict = json.loads(body["Message"]) if "Message" in body else body
+                    result = handle_verdict(k8s, verdict, _load_target_registry())   # re-read: ConfigMap updates apply live
+                    logger.info("Remediation result: %s", result)
+                except Exception as e:
+                    logger.error("Permanent error on message %s: %s", msg.get("MessageId"), e)
+                    # report only for an AUTHENTICATED message, so the Gate closes the action now instead of waiting for its reaper
+                    if isinstance(verdict, dict) and verify_signature(verdict):
+                        report_result(verdict.get("action_id"), "FAILED", {"reason": f"executor_error: {e}"})
+                sqs.delete_message(QueueUrl=queue_url, ReceiptHandle=msg["ReceiptHandle"])   # one bad message must not block the batch
         except Exception as e:
             logger.error("Error in remediation poll loop: %s", e)
             time.sleep(2)
