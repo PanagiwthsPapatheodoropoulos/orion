@@ -1,8 +1,8 @@
-name: ${ORION_COMPOSE_PROJECT:-orion} # δίνει σταθερό network όνομα "orion_default"
+name: ${ORION_COMPOSE_PROJECT:-orion} # keeps deterministic Docker network name "orion_default"
 
 services:
   floci:
-    image: floci/floci:${FLOCI_IMAGE_TAG:-latest-compat} # ΠΙΝ-ΑΡΕ σε συγκεκριμένο tag στο .env
+    image: floci/floci:${FLOCI_IMAGE_TAG:?Pin a tested floci tag in .env}
     container_name: orion_floci
     ports:
       - "127.0.0.1:${FLOCI_PORT:-52366}:4566"
@@ -14,16 +14,19 @@ services:
       - FLOCI_STORAGE_PERSISTENT_PATH=/app/data
     volumes:
       - "floci_data:/app/data"   # named volume: never inside the repo, much faster than a Windows bind mount
-      - "/var/run/docker.sock:/var/run/docker.sock" # ΜΟΝΟ local dev (Lambda runtime) — βλ. §6, §12.2
+      - "/var/run/docker.sock:/var/run/docker.sock" # local dev Lambda runtime only
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:4566/_localstack/health"]
       interval: 5s
       timeout: 5s
       retries: 20
 
-  # One-shot bootstrap: ξεχωριστό container με ελεγχόμενες εξαρτήσεις (python, awscli, zip).
+  # One-shot bootstrap container with pinned dependencies (python, awscli, zip).
   floci-init:
-    build: ./infra/floci-init
+    build:
+      context: ./infra/floci-init
+      additional_contexts:
+        lambda: ./remediation-lambda   # its requirements.txt is installed at build time
     container_name: orion_floci_init
     depends_on:
       floci: { condition: service_healthy }
@@ -33,6 +36,8 @@ services:
       - AWS_SECRET_ACCESS_KEY=${FLOCI_SECRET_ACCESS_KEY:-test}
       - FLOCI_DEFAULT_REGION=${AWS_REGION:-us-east-1}
       - ORION_MONITORED_SERVICES_ALLOWLIST=${ORION_MONITORED_SERVICES_ALLOWLIST:-}
+      - ORION_REMEDIATION_ALLOW_ALL_IN_DEV=${ORION_REMEDIATION_ALLOW_ALL_IN_DEV:-true}
+      - ORION_SPRING_PROFILE=${ORION_SPRING_PROFILE:-dev}
       - ORION_REMEDIATION_SIGNING_KEY=${ORION_REMEDIATION_SIGNING_KEY:-${ORION_JWT_SECRET:?Set ORION_JWT_SECRET in .env}}
       - ORION_INTERNAL_SHARED_SECRET=${ORION_INTERNAL_SHARED_SECRET:?Set ORION_INTERNAL_SHARED_SECRET in .env}
       - REMEDIATION_GATE_URL=http://ingestion-core:8080
@@ -43,14 +48,16 @@ services:
       - "./remediation-lambda:/remediation-lambda-src:ro"
     restart: "no"
 
-  # Επίσημο ASF image (όχι Bitnami). Το apache/kafka χρησιμοποιεί KAFKA_* env prefix.
+  # Official ASF image (uses KAFKA_* env prefix).
   kafka:
     image: apache/kafka:${KAFKA_IMAGE_TAG:-3.7.0}
     container_name: orion_kafka
+    mem_limit: ${KAFKA_MEM_LIMIT:-1g}
     restart: unless-stopped
-    # ΔΕΝ εκθέτουμε port στο host: ο advertised listener είναι kafka:9092 και δουλεύει μόνο μέσα στο network.
+    # Not published on host: advertised listener kafka:9092 stays internal to the Docker network.
     environment:
       - KAFKA_NODE_ID=1
+      - KAFKA_HEAP_OPTS=${KAFKA_HEAP_OPTS:--Xmx512m -Xms256m}   # the image default (1 GB heap) would hit mem_limit
       - KAFKA_PROCESS_ROLES=broker,controller
       - KAFKA_LISTENERS=PLAINTEXT://:9092,CONTROLLER://:9093
       - KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://kafka:9092
@@ -60,8 +67,8 @@ services:
       - KAFKA_INTER_BROKER_LISTENER_NAME=PLAINTEXT
       - KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1
       - KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS=0
-      - KAFKA_NUM_PARTITIONS=${KAFKA_TRACES_PARTITIONS:-6} # αλλιώς 1 partition ⇒ concurrency>1 άχρηστο
-      - KAFKA_LOG_RETENTION_HOURS=${KAFKA_LOG_RETENTION_HOURS:-6} # telemetry: όχι unbounded retention
+      - KAFKA_NUM_PARTITIONS=${KAFKA_TRACES_PARTITIONS:-6} # match consumer concurrency
+      - KAFKA_LOG_RETENTION_HOURS=${KAFKA_LOG_RETENTION_HOURS:-6} # bounded telemetry retention
     healthcheck:
       test:
         [
@@ -78,17 +85,9 @@ services:
     restart: unless-stopped
     ports: ["127.0.0.1:${ORION_REDIS_PORT:-52379}:6379"]
     command:
-      [
-        "redis-server",
-        "--appendonly",
-        "yes",
-        "--requirepass",
-        "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}",
-        "--maxmemory",
-        "${REDIS_MAXMEMORY:-256mb}",
-        "--maxmemory-policy",
-        "volatile-lru",
-      ]
+      - sh
+      - -c
+      - exec redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD" --maxmemory "$$REDIS_MAXMEMORY" --maxmemory-policy volatile-ttl
     volumes:
       - "redis_data:/data"
     healthcheck:
@@ -97,11 +96,13 @@ services:
       timeout: 3s
       retries: 5
     environment:
-      - REDIS_PASSWORD=${REDIS_PASSWORD}
+      - REDIS_PASSWORD=${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
+      - REDIS_MAXMEMORY=${REDIS_MAXMEMORY:-512mb}
 
   postgres:
     image: postgres:16-alpine
     container_name: orion_postgres
+    mem_limit: ${POSTGRES_MEM_LIMIT:-512m}
     restart: unless-stopped
     ports: ["127.0.0.1:${ORION_POSTGRES_PORT:-52332}:5432"]
     environment:
@@ -115,11 +116,13 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
-    # Το σχήμα δημιουργείται από Flyway στο ingestion-core (§3.5).
+    # Schema is managed by Flyway in ingestion-core.
 
   otel-collector:
     image: otel/opentelemetry-collector-contrib:${OTEL_COLLECTOR_TAG:-0.104.0}
     container_name: orion_otel_collector
+    mem_limit: ${OTEL_MEM_LIMIT:-384m}
+    networks: [default, telemetry]
     restart: unless-stopped
     command: ["--config=/etc/otel-collector-config.yaml"]
     volumes:
@@ -129,7 +132,7 @@ services:
       kafka: { condition: service_healthy }
 
   docker-proxy:
-    image: tecnativa/docker-socket-proxy:${DOCKER_PROXY_TAG:-latest}
+    image: tecnativa/docker-socket-proxy:${DOCKER_PROXY_TAG:-0.3.0}
     environment:
       - CONTAINERS=1
       - EVENTS=1
@@ -140,7 +143,7 @@ services:
 
   # Write-capable proxy, ONLY reachable from ingestion-core (internal network). Used for "remove exited container".
   docker-proxy-admin:
-    image: tecnativa/docker-socket-proxy:${DOCKER_PROXY_TAG:-latest}
+    image: tecnativa/docker-socket-proxy:${DOCKER_PROXY_TAG:-0.3.0}
     environment:
       - CONTAINERS=1
       - POST=1
@@ -150,13 +153,31 @@ services:
       - VOLUMES=0
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
-    networks: [docker_admin]
+    networks: [docker_gate]
+    restart: unless-stopped
+
+  # Only DELETE /containers/<id> gets through to docker-proxy-admin (see infra/nginx/docker-admin-gate.conf).
+  docker-admin-gate:
+    image: nginx:${NGINX_TAG:-1.28-alpine}
+    depends_on:
+      docker-proxy-admin: { condition: service_started }
+    volumes:
+      - "./infra/nginx/docker-admin-gate.conf:/etc/nginx/nginx.conf:ro"
+    networks: [docker_admin, docker_gate]
+    read_only: true
+    tmpfs: ["/tmp"]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID]
     restart: unless-stopped
 
   diagnostic-agent:
     image: orion-rca-worker:local   # same image as rca-worker: built once, only the command differs
     pull_policy: never
     container_name: orion_diagnostic_agent
+    mem_limit: ${ORION_DIAG_MEM_LIMIT:-256m}
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
     command: ["python", "-m", "app.diagnostic_agent"]
     depends_on:
       rca-worker: { condition: service_started }   # guarantees the image is built, even for `up diagnostic-agent`
@@ -179,6 +200,8 @@ services:
       - INFRA_SCAN_INTERVAL_SECONDS=${INFRA_SCAN_INTERVAL_SECONDS:-30}
       - INFRA_MEMORY_PERCENT=${INFRA_MEMORY_PERCENT:-90}
       - INFRA_MEMORY_SUSTAINED_SAMPLES=${INFRA_MEMORY_SUSTAINED_SAMPLES:-3}
+      - INFRA_CPU_THROTTLE_PERCENT=${INFRA_CPU_THROTTLE_PERCENT:-25}
+      - INFRA_CPU_SUSTAINED_SAMPLES=${INFRA_CPU_SUSTAINED_SAMPLES:-3}
       - INFRA_RESTART_THRESHOLD=${INFRA_RESTART_THRESHOLD:-3}
       - INFRA_RESTART_WINDOW_SECONDS=${INFRA_RESTART_WINDOW_SECONDS:-600}
       - INFRA_RECENT_SECONDS=${INFRA_RECENT_SECONDS:-900}
@@ -199,6 +222,7 @@ services:
   ingestion-core:
     build: ./ingestion-core
     container_name: orion_ingestion_core
+    mem_limit: ${ORION_INGESTION_MEM_LIMIT:-1536m}
     restart: unless-stopped
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
@@ -210,17 +234,18 @@ services:
       floci: { condition: service_healthy }
       floci-init: { condition: service_completed_successfully }
       docker-proxy: { condition: service_started }
-      docker-proxy-admin: { condition: service_started }
+      docker-admin-gate: { condition: service_started }
     environment:
       - SPRING_PROFILES_ACTIVE=${ORION_SPRING_PROFILE:-dev}   # ORION_SPRING_PROFILE=prod enforces strong secrets and Secure cookies
       - ORION_COOKIES_SECURE=${ORION_COOKIES_SECURE:-}
+      - ORION_JVM_MAX_RAM_PERCENT=${ORION_JVM_MAX_RAM_PERCENT:-65}   # heap + metaspace + threads must fit mem_limit
       - SPRING_KAFKA_BOOTSTRAP_SERVERS=kafka:9092
       - SPRING_DATA_REDIS_HOST=redis
       - SPRING_DATA_REDIS_PASSWORD=${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
       - SPRING_DATASOURCE_URL=jdbc:postgresql://postgres:5432/${ORION_POSTGRES_DB:-orion_db}
       - SPRING_DATASOURCE_USERNAME=${ORION_POSTGRES_USER:-orion_admin}
       - SPRING_DATASOURCE_PASSWORD=${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
-      # Floci (dev). Σε πραγματικό AWS: άφησε κενό το AWS_ENDPOINT_OVERRIDE και χρησιμοποίησε IRSA/instance role.
+      # Floci (dev). On real AWS leave AWS_ENDPOINT_OVERRIDE empty and rely on IRSA / instance role.
       - AWS_ENDPOINT_OVERRIDE=http://floci:4566
       - AWS_ACCESS_KEY_ID=${FLOCI_ACCESS_KEY_ID:-test}
       - AWS_SECRET_ACCESS_KEY=${FLOCI_SECRET_ACCESS_KEY:-test}
@@ -234,42 +259,71 @@ services:
       - ORION_ADMIN_USERNAME=${ORION_ADMIN_USERNAME:-admin}
       - ORION_ADMIN_PASSWORD=${ORION_ADMIN_PASSWORD:?Set ORION_ADMIN_PASSWORD in .env (min 12 chars)}
       - ORION_MONITORED_SERVICES_ALLOWLIST=${ORION_MONITORED_SERVICES_ALLOWLIST:-}
+      - ORION_REMEDIATION_ALLOW_ALL_IN_DEV=${ORION_REMEDIATION_ALLOW_ALL_IN_DEV:-true}   # dev profile only; set false in .env for anything shared
+      - ORION_BOOTSTRAP_TOKEN=${ORION_BOOTSTRAP_TOKEN:-}
       - ORION_KAFKA_CONCURRENCY=${KAFKA_TRACES_PARTITIONS:-6}
-      - ORION_PROTECTED_SERVICES=${ORION_PROTECTED_SERVICES:-payment-service,billing-service,auth-service}
+      - ORION_PROTECTED_SERVICES=${ORION_PROTECTED_SERVICES:-}
       - ORION_DOCKER_HIDDEN_PROJECTS=${ORION_COMPOSE_PROJECT:-orion}
-      - ORION_CONNECT_ORION_NETWORK=${ORION_COMPOSE_PROJECT:-orion}_default
-      - ORION_CONNECT_JAVA_AGENT_SHA256=${ORION_CONNECT_JAVA_AGENT_SHA256:-}
+      - ORION_CONNECT_ORION_NETWORK=${ORION_COMPOSE_PROJECT:-orion}_telemetry
+      - ORION_CONNECT_JAVA_AGENT_SHA256=${ORION_CONNECT_JAVA_AGENT_SHA256:-d05f6e36fac8db629263a6aaec2841cc934d064d7b19bfe38425b604b8b54926}
+      - ORION_CONNECT_ALLOW_UNVERIFIED_AGENT=${ORION_CONNECT_ALLOW_UNVERIFIED_AGENT:-false}
       - ORION_CONNECT_TRACE_SAMPLE_RATIO=${ORION_CONNECT_TRACE_SAMPLE_RATIO:-1.0}
-      - ORION_CONNECT_JAVA_AGENT_URL=${ORION_CONNECT_JAVA_AGENT_URL:-https://github.com/open-telemetry/opentelemetry-java-instrumentation/releases/latest/download/opentelemetry-javaagent.jar}
-      - ORION_CONNECT_NODE_AGENT_IMAGE=${ORION_CONNECT_NODE_AGENT_IMAGE:-ghcr.io/open-telemetry/opentelemetry-operator/autoinstrumentation-nodejs:latest}
-      - ORION_CONNECT_PYTHON_AGENT_IMAGE=${ORION_CONNECT_PYTHON_AGENT_IMAGE:-ghcr.io/open-telemetry/opentelemetry-operator/autoinstrumentation-python:latest}
+      - ORION_CONNECT_JAVA_AGENT_URL=${ORION_CONNECT_JAVA_AGENT_URL:-https://github.com/open-telemetry/opentelemetry-java-instrumentation/releases/download/v2.10.0/opentelemetry-javaagent.jar}
+      - ORION_CONNECT_NODE_AGENT_IMAGE=${ORION_CONNECT_NODE_AGENT_IMAGE:-ghcr.io/open-telemetry/opentelemetry-operator/autoinstrumentation-nodejs:0.53.0}
+      - ORION_CONNECT_PYTHON_AGENT_IMAGE=${ORION_CONNECT_PYTHON_AGENT_IMAGE:-ghcr.io/open-telemetry/opentelemetry-operator/autoinstrumentation-python:0.48b0}
+      - ORION_CONNECT_DOTNET_PLATFORM=${ORION_CONNECT_DOTNET_PLATFORM:-}
       - ORION_CONNECT_COLLECTOR_PORT=${ORION_OTLP_HTTP_PORT:-52318}
+      - ORION_CONNECT_COLLECTOR_GRPC_PORT=${ORION_OTLP_GRPC_PORT:-52317}
+      - ORION_CONNECT_UI_PORT=${ORION_UI_PORT:-52305}
+      - ORION_CONNECT_WEB_INJECT_PORT=${ORION_WEB_INJECT_PORT:-52360}
+      - ORION_NOTIFY_ALLOW_PRIVATE=${ORION_NOTIFY_ALLOW_PRIVATE:-false}   # true = webhooks may target private LAN ranges
       - ORION_AUDIT_RETENTION_DAYS=${ORION_AUDIT_RETENTION_DAYS:-90}
+      - ORION_CONFIG_AUDIT_STRICT=${ORION_CONFIG_AUDIT_STRICT:-false}
+      - ORION_DEPENDENCY_AUDIT_ENABLED=${ORION_DEPENDENCY_AUDIT_ENABLED:-true}
+      - ORION_OSV_URL=${ORION_OSV_URL:-https://api.osv.dev}
       - ORION_RCA_BASE_URL=http://rca-worker:8000
       - ORION_CONNECT_WORKSPACE_ROOT=/workspace
       - ORION_CONNECT_HOST_ROOT=${ORION_WORKSPACE_HOST_DIR:-}
+      - ORION_CONNECT_HOST_ROOT2=${ORION_WORKSPACE_HOST_DIR_2:-}
+      - ORION_CONNECT_HOST_ROOT3=${ORION_WORKSPACE_HOST_DIR_3:-}
+      - ORION_CONNECT_HOST_ROOT4=${ORION_WORKSPACE_HOST_DIR_4:-}
       - ORION_DOCKER_ENABLED=true
       - ORION_DOCKER_PROXY_URL=http://docker-proxy:2375
-      - ORION_DOCKER_ADMIN_PROXY_URL=${ORION_DOCKER_ADMIN_PROXY_URL-http://docker-proxy-admin:2375}   # set to empty to disable cleanup
-      - ORION_FIXES_AI_API_KEY=${ANTHROPIC_API_KEY:-}
-      - ORION_FIXES_AI_MODEL=${ORION_AI_MODEL:-claude-sonnet-5-5}
+      - ORION_DOCKER_ADMIN_PROXY_URL=${ORION_DOCKER_ADMIN_PROXY_URL-http://docker-admin-gate:2375}   # set to empty to disable cleanup
+      # AI suggestions: Anthropic, Gemini, Groq, or any OpenAI-compatible endpoint / Ollama
+      - ORION_FIXES_AI_API_KEY=${ORION_AI_API_KEY:-${ANTHROPIC_API_KEY:-}}
+      - ORION_FIXES_GEMINI_API_KEY=${GEMINI_API_KEY:-${ORION_GEMINI_API_KEY:-}}
+      - ORION_FIXES_GROQ_API_KEY=${GROQ_API_KEY:-${ORION_GROQ_API_KEY:-}}
+      - ORION_FIXES_AI_URL=${ORION_AI_URL:-https://api.anthropic.com/v1/messages}
+      - ORION_FIXES_AI_PROVIDER=${ORION_AI_PROVIDER:-auto}
+      - ORION_FIXES_AI_MODEL=${ORION_AI_MODEL:-}
+      - ORION_FIXES_GEMINI_MODEL=${ORION_GEMINI_MODEL:-}
+      - ORION_FIXES_GROQ_MODEL=${ORION_GROQ_MODEL:-}
+      - ORION_FIXES_ANTHROPIC_MODEL=${ORION_ANTHROPIC_MODEL:-}
+      - ORION_FIXES_OPENAI_MODEL=${ORION_OPENAI_MODEL:-}
+      - ORION_FIXES_AI_CONTEXT_BYTES=${ORION_AI_CONTEXT_BYTES:-0}
+      - ORION_FIXES_AI_VERIFY=${ORION_AI_VERIFY:-true}
       - ORION_FIXES_APPLY_ENABLED=${ORION_FIXES_APPLY_ENABLED:-true}
       - ORION_NOTIFY_WEBHOOK_URL=${ORION_NOTIFY_WEBHOOK_URL:-}
       - ORION_NOTIFY_UI_URL=${ORION_NOTIFY_UI_URL:-}
-      # Autonomous Remediation Policy settings (Java Ingestion Core είναι η μοναδική πηγή αλήθειας)
+      # Autonomous remediation policy settings (ingestion-core is the single source of truth)
       - AUTO_REMEDIATION_ENABLED=${AUTO_REMEDIATION_ENABLED:-false}
       - ORION_AUTO_REMEDIATION_ENABLED=${AUTO_REMEDIATION_ENABLED:-false}
       - ORION_AUTO_REMEDIATION_MIN_CONFIDENCE=${ORION_AUTO_REMEDIATION_MIN_CONFIDENCE:-0.8}
       - ORION_WORKER_CLIENT_SECRET=${ORION_WORKER_CLIENT_SECRET:-}   # no default: required (32+ chars) only when ORION_OAUTH2_ENABLED=true
       - ORION_AUTO_MAX_PER_HOUR=${ORION_AUTO_MAX_PER_HOUR:-3}
       - ORION_APPROVAL_TTL_SECONDS=${ORION_APPROVAL_TTL_SECONDS:-900}
-      - ORION_CORS_ALLOWED_ORIGINS=${ORION_CORS_ALLOWED_ORIGINS:-http://localhost:52305,http://localhost:3000,http://localhost:80,https://localhost,http://127.0.0.1:52305,http://127.0.0.1:3000}
-      - ORION_WS_ALLOWED_ORIGINS=${ORION_WS_ALLOWED_ORIGINS:-http://localhost:52305,http://localhost:3000,http://localhost:80,https://localhost,http://127.0.0.1:52305,http://127.0.0.1:3000}
+      - ORION_CORS_ALLOWED_ORIGINS=${ORION_CORS_ALLOWED_ORIGINS:-http://localhost:${ORION_UI_PORT:-52305},http://127.0.0.1:${ORION_UI_PORT:-52305},http://localhost:${ORION_HTTP_PORT:-52381},https://localhost:${ORION_HTTPS_PORT:-52343}}${ORION_UI_DEV_ORIGINS:-}
+      - ORION_WS_ALLOWED_ORIGINS=${ORION_WS_ALLOWED_ORIGINS:-http://localhost:${ORION_UI_PORT:-52305},http://127.0.0.1:${ORION_UI_PORT:-52305},http://localhost:${ORION_HTTP_PORT:-52381},https://localhost:${ORION_HTTPS_PORT:-52343}}${ORION_UI_DEV_ORIGINS:-}
     ports: ["127.0.0.1:${ORION_API_PORT:-52380}:8080"]
     networks: [default, docker_admin]
     volumes:
       # parent folder that contains the projects you want to connect (read/write: the overlay file is written there)
       - "${ORION_WORKSPACE_HOST_DIR:-./workspace}:/workspace"
+      # optional extra folders / drives; an unset one is ignored (its host path stays empty)
+      - "${ORION_WORKSPACE_HOST_DIR_2:-./workspace}:/workspace2"
+      - "${ORION_WORKSPACE_HOST_DIR_3:-./workspace}:/workspace3"
+      - "${ORION_WORKSPACE_HOST_DIR_4:-./workspace}:/workspace4"
     healthcheck:
       test:
         [
@@ -288,6 +342,7 @@ services:
     image: orion-rca-worker:local
     build: ./rca-worker
     container_name: orion_rca_worker
+    mem_limit: ${ORION_RCA_MEM_LIMIT:-768m}
     restart: unless-stopped
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
@@ -339,7 +394,7 @@ services:
     depends_on: [ingestion-core]
 
   nginx:
-    image: nginx:alpine
+    image: nginx:${NGINX_TAG:-1.28-alpine}
     container_name: orion_nginx
     restart: unless-stopped
     healthcheck:
@@ -348,9 +403,18 @@ services:
       timeout: 3s
       retries: 5
     # bound to localhost like every other service; set ORION_NGINX_BIND=0.0.0.0 in .env to expose it on your network
-    ports: ["${ORION_NGINX_BIND:-127.0.0.1}:${ORION_HTTP_PORT:-52381}:80", "${ORION_NGINX_BIND:-127.0.0.1}:${ORION_HTTPS_PORT:-52343}:443"]
+    # 8090 forwards to ANY port of the host: it stays on loopback whatever ORION_NGINX_BIND says
+    ports: ["${ORION_NGINX_BIND:-127.0.0.1}:${ORION_HTTP_PORT:-52381}:80", "${ORION_NGINX_BIND:-127.0.0.1}:${ORION_HTTPS_PORT:-52343}:443", "127.0.0.1:${ORION_WEB_INJECT_PORT:-52360}:8090"]
+    environment:
+      # rendered at start; only ORION_* is substituted, nginx's own $variables stay untouched
+      - NGINX_ENVSUBST_OUTPUT_DIR=/etc/nginx
+      - NGINX_ENVSUBST_FILTER=^ORION_
+      - ORION_HTTPS_PUBLIC_PORT=${ORION_HTTPS_PORT:-52343}
+      - ORION_WEB_UPSTREAM_HOST=${ORION_WEB_UPSTREAM_HOST:-host.docker.internal}   # Linux: set the docker bridge IP (for example 172.17.0.1) in .env
+      # ports the browser-app proxy must never forward to (ORION's own stack): derived from the same variables as the port mappings
+      - ORION_WEB_BLOCKED_PORTS=${ORION_API_PORT:-52380}|${ORION_UI_PORT:-52305}|${ORION_RCA_PORT:-52301}|${ORION_HTTP_PORT:-52381}|${ORION_HTTPS_PORT:-52343}|${ORION_REDIS_PORT:-52379}|${ORION_POSTGRES_PORT:-52332}|${FLOCI_PORT:-52366}|${FLOCI_UI_PORT:-52350}|${ORION_OTLP_GRPC_PORT:-52317}|${ORION_OTLP_HTTP_PORT:-52318}|${ORION_PROMETHEUS_PORT:-52390}|${ORION_GRAFANA_PORT:-52302}|${ORION_WEB_INJECT_PORT:-52360}
     volumes:
-      - "./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro"
+      - "./infra/nginx/nginx.conf:/etc/nginx/templates/nginx.conf.template:ro"
       - "./infra/tls:/etc/nginx/ssl:ro"
     depends_on: [ui, ingestion-core]
 
@@ -387,7 +451,10 @@ services:
 
 networks:
   docker_admin:
-    internal: true
+    internal: true   # ingestion-core <-> docker-admin-gate
+  docker_gate:
+    internal: true   # docker-admin-gate <-> docker-proxy-admin: nothing else can reach the write proxy
+  telemetry: {}   # apps join this one (only otel-collector lives here), never `default`
 
 volumes:
   floci_data:

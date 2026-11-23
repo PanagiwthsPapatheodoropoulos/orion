@@ -43,6 +43,12 @@ groups:
         labels: { severity: warning }
         annotations: { summary: "Finding analysis is shedding spans: raise ORION_FINDINGS buffer or scale out" }
 
+      - alert: OrionTracesEvictedIncomplete
+        expr: rate(orion_findings_traces_evicted_incomplete_total[5m]) > 0
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: "The trace buffer is full: in-flight traces are discarded unanalysed. Raise orion.findings.max-buffered-traces or scale out" }
+
       - alert: OrionAlertDeliveryFailing
         expr: increase(orion_sns_alert_failures_total[10m]) > 0
         labels: { severity: critical }
@@ -59,6 +65,11 @@ groups:
         for: 10m
         labels: { severity: warning }
         annotations: { summary: "ingestion-core heap above 90%" }
+
+      - alert: OrionRedisEvictingKeys
+        expr: delta(orion_redis_evicted_keys[10m]) > 0
+        labels: { severity: warning }
+        annotations: { summary: "Redis hit maxmemory and is evicting keys (mute windows, locks, counters can vanish early): raise REDIS_MAXMEMORY" }
 
       - alert: OrionRemediationFailed
         expr: increase(orion_remediation_actions_total{state="FAILED"}[30m]) > 0

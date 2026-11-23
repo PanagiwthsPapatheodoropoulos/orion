@@ -34,10 +34,12 @@ processors:
     trace_statements:
       - context: span
         statements:
-          - replace_pattern(attributes["url.full"], "\\?.*", "?<redacted>")
-          - replace_pattern(attributes["http.url"], "\\?.*", "?<redacted>")
-          - replace_pattern(attributes["http.target"], "\\?.*", "?<redacted>")
+          - replace_pattern(attributes["url.full"], "([?&][^=&#]+)=[^&#]*", "$$1=<v>")
+          - replace_pattern(attributes["http.url"], "([?&][^=&#]+)=[^&#]*", "$$1=<v>")
+          - replace_pattern(attributes["http.target"], "([?&][^=&#]+)=[^&#]*", "$$1=<v>")
           - delete_key(attributes, "url.query")
+          - replace_pattern(attributes["db.statement"], "'(?:[^']|'')*'", "?")
+          - replace_pattern(attributes["db.query.text"], "'(?:[^']|'')*'", "?")
           - delete_key(attributes, "http.request.header.authorization")
           - delete_key(attributes, "http.request.header.cookie")
           - truncate_all(attributes, 8192)
