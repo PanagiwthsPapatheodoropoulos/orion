@@ -13,15 +13,23 @@ spec:
     metadata:
       labels: { app.kubernetes.io/component: ui, app.kubernetes.io/part-of: orion }
     spec:
+      automountServiceAccountToken: false
+      securityContext: { seccompProfile: { type: RuntimeDefault } }
       containers:
         - name: ui
           image: "{{ .Values.ui.image.repository }}:{{ .Values.ui.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.ui.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            # the stock nginx master binds :80 and drops to the nginx user: only these four are needed
+            capabilities: { drop: [ALL], add: [CHOWN, SETUID, SETGID, NET_BIND_SERVICE] }
           ports: [{ containerPort: 80, name: http }]
           env:
             # the Service name is release-specific; the UI nginx only proxies /api and /ws when reached directly
             - name: ORION_API_UPSTREAM
               value: "http://{{ include "orion.fullname" . }}-ingestion-core:8080"
+            - name: ORION_UI_EDGE
+              value: "1"
           readinessProbe:
             httpGet: { path: /healthz, port: 80 }
             periodSeconds: 5

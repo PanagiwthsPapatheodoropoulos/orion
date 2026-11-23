@@ -16,11 +16,10 @@ import static org.testcontainers.containers.localstack.LocalStackContainer.Servi
 @Testcontainers
 class FlociSnsIntegrationTest {
 
-    // Το floci/floci είναι API-compatible με LocalStack, οπότε χρησιμοποιούμε το επίσημο
-    // org.testcontainers:localstack module με custom image name (ΜΗ επαληθευμένο: βλ. §13.3).
+    // floci/floci is API-compatible with LocalStack, so reuse the LocalStack testcontainer module
     @Container
     static LocalStackContainer floci = new LocalStackContainer(
-            DockerImageName.parse("floci/floci:latest-compat")
+            DockerImageName.parse("floci/floci:2.1.0-compat")
                     .asCompatibleSubstituteFor("localstack/localstack")
     ).withServices(SNS);
 

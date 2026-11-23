@@ -57,12 +57,14 @@ spec:
       volumes:
         - name: targets
           configMap: { name: {{ $fullname }}-remediation-targets }
+        - name: tmp
+          emptyDir: { sizeLimit: 64Mi }
       containers:
         - name: infra-watcher
           image: "{{ .Values.rcaWorker.image.repository }}:{{ .Values.rcaWorker.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.rcaWorker.image.pullPolicy }}
           command: ["python", "-m", "app.infra_detector_k8s"]
-          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
           env:
             - name: INGESTION_CORE_BASE
               value: "http://{{ $fullname }}-ingestion-core:8080"
@@ -97,5 +99,6 @@ spec:
               value: /etc/orion/remediation-targets.json
           volumeMounts:
             - { name: targets, mountPath: /etc/orion, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
           resources: {{- toYaml .Values.infraWatcher.resources | nindent 12 }}
 {{- end }}

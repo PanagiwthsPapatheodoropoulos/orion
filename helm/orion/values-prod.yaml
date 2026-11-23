@@ -14,4 +14,4 @@ rcaWorker:
       limits: { cpu: 2000m, memory: 4Gi },
     }
 secrets:
-  useExternalSecrets: true # ΠΟΤΕ plain secrets.yaml σε production
+  useExternalSecrets: true # never deploy inline secrets.yaml in production

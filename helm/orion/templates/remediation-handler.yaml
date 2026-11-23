@@ -91,8 +91,11 @@ spec:
               value: "http://{{ $fullname }}-ingestion-core:8080"
           volumeMounts:
             - { name: targets, mountPath: /etc/orion, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
           resources: {{- toYaml .Values.remediationHandler.resources | nindent 12 }}
       volumes:
         - name: targets
           configMap: { name: {{ $fullname }}-remediation-targets }
+        - name: tmp
+          emptyDir: { sizeLimit: 64Mi }
 {{- end }}

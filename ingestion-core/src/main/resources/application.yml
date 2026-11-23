@@ -117,10 +117,10 @@ resilience4j:
 
 orion:
   aws:
-    endpoint-override: ${AWS_ENDPOINT_OVERRIDE:} # κενό = πραγματικό AWS (IRSA / default credential chain)
+    endpoint-override: ${AWS_ENDPOINT_OVERRIDE:} # empty = real AWS (IRSA / default credential chain)
     region: ${AWS_REGION:us-east-1}
     incidents-topic-name: ${ORION_INCIDENTS_TOPIC_NAME:orion-incidents}
-    incidents-topic-arn: ${ORION_INCIDENTS_TOPIC_ARN:} # σε prod όρισέ το (αποφεύγει sns:CreateTopic permission)
+    incidents-topic-arn: ${ORION_INCIDENTS_TOPIC_ARN:} # set in production to avoid needing sns:CreateTopic permission
     remediation-topic-name: ${ORION_REMEDIATION_TOPIC_NAME:orion-remediation-actions}
     remediation-topic-arn: ${ORION_REMEDIATION_TOPIC_ARN:}
     incidents-table-name: ${ORION_INCIDENTS_TABLE:ActiveIncidents}
@@ -128,6 +128,7 @@ orion:
     incidents-max-page-size: ${ORION_INCIDENTS_MAX_PAGE_SIZE:200}
   auth:
     self-registration-enabled: ${ORION_SELF_REGISTRATION_ENABLED:false}
+    bootstrap-token: ${ORION_BOOTSTRAP_TOKEN:}   # optional: lets the FIRST account be created outside dev
     local-bypass: ${ORION_LOCAL_BYPASS:false}   # only honoured with the dev profile; compose turns it on for local use
   telemetry-studio:
     enabled: ${ORION_TELEMETRY_STUDIO_ENABLED:true}
@@ -153,7 +154,7 @@ orion:
     evaluation-interval-ms: ${ORION_ANOMALY_EVAL_INTERVAL_MS:10000}
     max-window-buckets: ${ORION_ANOMALY_MAX_WINDOW_BUCKETS:5}
     edge-ttl-seconds: ${ORION_TOPOLOGY_EDGE_TTL_SECONDS:900}
-    # Η μεγαλύτερη τιμή πρέπει να είναι >= του μεγαλύτερου p99 threshold. Βάλε τα thresholds σου ως bounds (π.χ. 1500).
+    # Largest bound must be >= the highest p99 threshold. Add threshold values as bucket bounds (e.g. 1500).
     latency-buckets-ms: ${ORION_LATENCY_BUCKETS_MS:5,10,25,50,100,250,500,1000,1500,2500,5000,10000}
   thresholds:
     refresh-ms: ${ORION_THRESHOLDS_REFRESH_MS:5000}
@@ -162,6 +163,7 @@ orion:
     lockout-window-seconds: ${ORION_LOGIN_LOCKOUT_SECONDS:900}
   remediation:
     monitored-services-allowlist: ${ORION_MONITORED_SERVICES_ALLOWLIST:}
+    allow-all-in-dev: ${ORION_REMEDIATION_ALLOW_ALL_IN_DEV:false}   # only honoured with the dev profile
     signing-key: ${ORION_REMEDIATION_SIGNING_KEY:${ORION_JWT_SECRET:dev-secret-minimum-32-characters-long-change-in-production}}
     action-validity-seconds: ${ORION_REMEDIATION_ACTION_VALIDITY_SECONDS:300}
     approval-ttl-seconds: ${ORION_APPROVAL_TTL_SECONDS:900}
@@ -172,7 +174,7 @@ orion:
       auto-approved-actions: ${ORION_AUTO_APPROVED_ACTIONS:RESTART_CONTAINER,INCREASE_MEMORY_LIMIT}
       require-approval-actions: ${ORION_REQUIRE_APPROVAL_ACTIONS:SCALE_REPLICAS,FLUSH_CONNECTION_POOL}
       blocked-actions: ${ORION_BLOCKED_ACTIONS:DELETE_VOLUME}
-      protected-services: ${ORION_PROTECTED_SERVICES:payment-service,billing-service,auth-service}
+      protected-services: ${ORION_PROTECTED_SERVICES:}
       max-memory-limit-mb: ${ORION_MAX_MEMORY_LIMIT_MB:2048}
       max-memory-increase-percent: ${ORION_MAX_MEMORY_INCREASE_PERCENT:20}
   oauth2:
@@ -197,9 +199,17 @@ orion:
     report-timeout-seconds: ${ORION_RCA_REPORT_TIMEOUT_SECONDS:20}
   audit:
     retention-days: ${ORION_AUDIT_RETENTION_DAYS:90}
+  config-audit:
+    enabled: ${ORION_CONFIG_AUDIT_ENABLED:true}
+    interval-ms: ${ORION_CONFIG_AUDIT_INTERVAL_MS:120000}   # keep it below infra-auto-resolve-minutes (5 min)
+    strict: ${ORION_CONFIG_AUDIT_STRICT:false}
+  dependency-audit:
+    enabled: ${ORION_DEPENDENCY_AUDIT_ENABLED:true}
+    interval-ms: ${ORION_DEPENDENCY_AUDIT_INTERVAL_MS:120000}   # keep it below infra-auto-resolve-minutes
+    osv-url: ${ORION_OSV_URL:https://api.osv.dev}               # point at a mirror when ingestion-core has no internet
   findings:
     enabled: ${ORION_FINDINGS_ENABLED:true}
-    quiet-period-seconds: ${ORION_FINDINGS_QUIET_SECONDS:8}
+    quiet-period-seconds: ${ORION_FINDINGS_QUIET_SECONDS:12}
     flush-interval-ms: ${ORION_FINDINGS_FLUSH_MS:10000}
     max-buffered-spans: ${ORION_FINDINGS_MAX_BUFFERED_SPANS:100000}
     slow-query-ms: ${ORION_FINDINGS_SLOW_QUERY_MS:500}
@@ -209,6 +219,9 @@ orion:
     escalate-high-at: ${ORION_FINDINGS_ESCALATE_HIGH:50}
     escalate-critical-at: ${ORION_FINDINGS_ESCALATE_CRITICAL:500}
     retention-days: ${ORION_FINDINGS_RETENTION_DAYS:30}
+    trace-keep-per-minute: ${ORION_FINDINGS_TRACE_KEEP_PER_MINUTE:120}
+    trace-keep-minutes: ${ORION_FINDINGS_TRACE_KEEP_MINUTES:30}
+    trace-max-rows: ${ORION_FINDINGS_TRACE_MAX_ROWS:400}
   notify:
     webhook-url: ${ORION_NOTIFY_WEBHOOK_URL:}
     min-severity: ${ORION_NOTIFY_MIN_SEVERITY:HIGH}
@@ -219,6 +232,17 @@ orion:
       password: ${ORION_ADMIN_PASSWORD:}
       password-hash: ${ORION_ADMIN_PASSWORD_HASH:}
   fixes:
-    ai-api-key: ${ORION_FIXES_AI_API_KEY:}          # empty = AI patches disabled
-    ai-model: ${ORION_FIXES_AI_MODEL:claude-sonnet-5-5}
+    ai-api-key: ${ORION_FIXES_AI_API_KEY:}          # empty = AI suggestions disabled (except for a local endpoint such as Ollama)
+    gemini-api-key: ${ORION_FIXES_GEMINI_API_KEY:}
+    groq-api-key: ${ORION_FIXES_GROQ_API_KEY:}
+    ai-url: ${ORION_FIXES_AI_URL:https://api.anthropic.com/v1/messages}
+    ai-provider: ${ORION_FIXES_AI_PROVIDER:auto}    # auto = gemini | groq | anthropic | openai
+    ai-model: ${ORION_FIXES_AI_MODEL:}
+    gemini-model: ${ORION_FIXES_GEMINI_MODEL:}      # empty = built-in default
+    groq-model: ${ORION_FIXES_GROQ_MODEL:}
+    anthropic-model: ${ORION_FIXES_ANTHROPIC_MODEL:}
+    openai-model: ${ORION_FIXES_OPENAI_MODEL:}
+    ai-max-tokens: ${ORION_FIXES_AI_MAX_TOKENS:4096}
+    ai-context-bytes: ${ORION_FIXES_AI_CONTEXT_BYTES:0}
+    ai-verify: ${ORION_FIXES_AI_VERIFY:true}
     apply-enabled: ${ORION_FIXES_APPLY_ENABLED:true}

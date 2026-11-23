@@ -18,8 +18,10 @@ spec:
         prometheus.io/port: "8000"
     spec:
       serviceAccountName: {{ include "orion.fullname" . }}-rca-worker
-      {{- if .Values.remediationHandler.enabled }}
       volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 512Mi }   # DuckDB spill files (SET temp_directory) and library scratch space
+      {{- if .Values.remediationHandler.enabled }}
         - name: targets
           configMap: { name: {{ include "orion.fullname" . }}-remediation-targets }
       {{- end }}
@@ -28,15 +30,22 @@ spec:
         - name: rca-worker
           image: "{{ .Values.rcaWorker.image.repository }}:{{ .Values.rcaWorker.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.rcaWorker.image.pullPolicy }}
-          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
           ports: [{ containerPort: 8000, name: http }]
-          {{- if .Values.remediationHandler.enabled }}
           volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+          {{- if .Values.remediationHandler.enabled }}
             - { name: targets, mountPath: /etc/orion, readOnly: true }
           {{- end }}
           env:
             - name: REDIS_HOST
               value: "{{ .Values.externalInfra.redisHost }}"
+            {{- if .Values.externalInfra.redisSentinelMaster }}
+            - name: REDIS_SENTINEL_MASTER
+              value: {{ .Values.externalInfra.redisSentinelMaster | quote }}
+            - name: REDIS_SENTINEL_NODES
+              value: {{ .Values.externalInfra.redisSentinelNodes | quote }}
+            {{- end }}
             - name: REDIS_PASSWORD
               valueFrom:
                 secretKeyRef: { name: orion-infrastructure-secrets, key: redis-password }

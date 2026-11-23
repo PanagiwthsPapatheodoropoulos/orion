@@ -1,0 +1,12 @@
+{{- if not .Values.remediationHandler.targets }}
+WARNING: remediationHandler.targets is empty. ORION's remediation allowlist is fail-closed, so EVERY remediation
+proposal will be refused until you list your services, e.g.
+  remediationHandler.targets.my-api: { namespace: my-namespace, label_selector: "app=my-api" }
+{{- end }}
+{{- if and (not .Values.secrets.useExternalSecrets) (not .Values.secrets.adminBcryptHash) }}
+NOTE: no admin hash is set; the first administrator can only be created with secrets.bootstrapToken (X-Orion-Bootstrap-Token header).
+{{- end }}
+{{- if hasPrefix "ghcr.io/orion/" .Values.ingestionCore.image.repository }}
+WARNING: image repositories still point at the placeholder org ghcr.io/orion/. cd.yml pushes to ghcr.io/<owner>/orion/...
+Override them with --set ingestionCore.image.repository=... (cd.yml already does).
+{{- end }}

@@ -14,23 +14,50 @@ spec:
     spec:
       backoffLimit: 2
       activeDeadlineSeconds: 1800
+      ttlSecondsAfterFinished: 86400
       template:
         spec:
           serviceAccountName: {{ include "orion.fullname" . }}-backup
-          containers:
-            - name: backup
+          restartPolicy: OnFailure
+          securityContext: { runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: { type: RuntimeDefault } }
+          volumes:
+            - name: dump
+              emptyDir: { sizeLimit: 5Gi }
+            - name: tmp
+              emptyDir: { sizeLimit: 256Mi }
+          initContainers:
+            - name: pg-dump
               image: {{ .Values.backup.postgresImage | quote }}
+              securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
               env:
                 - name: PGPASSWORD
                   valueFrom: { secretKeyRef: { name: orion-infrastructure-secrets, key: postgres-password } }
-                - name: S3_BACKUP_BUCKET
-                  value: {{ .Values.backup.bucket | quote }}
                 - name: PGHOST
                   value: {{ .Values.externalInfra.postgresHost | quote }}
                 - name: PGUSER
                   value: {{ .Values.externalInfra.postgresUser | quote }}
                 - name: PGDATABASE
                   value: {{ .Values.externalInfra.postgresDb | quote }}
+              command:
+                - sh
+                - -c
+                - |
+                  set -e
+                  # no pipe: a failing pg_dump must fail the Job (restore with pg_restore)
+                  pg_dump --format=custom --file=/dump/backup.dump
+                  test -s /dump/backup.dump
+              volumeMounts:
+                - { name: dump, mountPath: /dump }
+                - { name: tmp, mountPath: /tmp }
+          containers:
+            - name: upload
+              image: {{ .Values.backup.awsCliImage | quote }}
+              securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+              env:
+                - name: HOME
+                  value: /tmp
+                - name: S3_BACKUP_BUCKET
+                  value: {{ .Values.backup.bucket | quote }}
                 - name: AWS_REGION
                   value: {{ .Values.externalInfra.awsRegion | quote }}
               command:
@@ -38,10 +65,8 @@ spec:
                 - -c
                 - |
                   set -e
-                  apk add --no-cache aws-cli >/dev/null
                   TIMESTAMP=$(date +%Y%m%d_%H%M%S)
-                  # no pipe: a failing pg_dump must fail the Job (restore with pg_restore)
-                  pg_dump --format=custom --file="/tmp/backup_${TIMESTAMP}.dump"
-                  test -s "/tmp/backup_${TIMESTAMP}.dump"
-                  aws s3 cp "/tmp/backup_${TIMESTAMP}.dump" "s3://${S3_BACKUP_BUCKET}/postgres/backup_${TIMESTAMP}.dump"
-          restartPolicy: OnFailure
+                  aws s3 cp /dump/backup.dump "s3://${S3_BACKUP_BUCKET}/postgres/backup_${TIMESTAMP}.dump" --only-show-errors
+              volumeMounts:
+                - { name: dump, mountPath: /dump, readOnly: true }
+                - { name: tmp, mountPath: /tmp }

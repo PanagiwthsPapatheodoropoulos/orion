@@ -20,6 +20,7 @@ spec:
         prometheus.io/port: "8080"
     spec:
       serviceAccountName: {{ include "orion.fullname" . }}-ingestion
+      automountServiceAccountToken: false
       affinity:
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
@@ -29,12 +30,17 @@ spec:
                 labelSelector:
                   matchLabels: { app.kubernetes.io/component: ingestion-core }
       securityContext: { runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 256Mi }
       containers:
         - name: ingestion-core
           image: "{{ .Values.ingestionCore.image.repository }}:{{ .Values.ingestionCore.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.ingestionCore.image.pullPolicy }}
-          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
           ports: [{ containerPort: 8080, name: http }]
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
           env:
             - name: SPRING_PROFILES_ACTIVE
               value: "{{ .Values.global.environment }}"
@@ -69,7 +75,10 @@ spec:
                 secretKeyRef: { name: orion-application-secrets, key: internal-secret }
             - name: ORION_ADMIN_PASSWORD_HASH
               valueFrom:
-                secretKeyRef: { name: orion-admin-secret, key: bcrypt-hash, optional: true }
+                secretKeyRef: { name: orion-admin-secret, key: bcrypt-hash }   # required: a missing secret must stop the rollout
+            - name: ORION_BOOTSTRAP_TOKEN
+              valueFrom:
+                secretKeyRef: { name: orion-admin-secret, key: bootstrap-token, optional: true }
             - name: ORION_MONITORED_SERVICES_ALLOWLIST
               value: {{ keys .Values.remediationHandler.targets | sortAlpha | join "," | quote }}
             - name: AUTO_REMEDIATION_ENABLED
@@ -93,6 +102,24 @@ spec:
               value: {{ .Values.ingestionCore.swagger | quote }}
             - name: ORION_PROTECTED_SERVICES
               value: {{ join "," .Values.policy.protectedServices | quote }}
+            - name: ORION_DEPENDENCY_AUDIT_ENABLED
+              value: {{ .Values.dependencyAudit.enabled | quote }}
+            - name: ORION_DEPENDENCY_AUDIT_INTERVAL_MS
+              value: {{ .Values.dependencyAudit.intervalMs | int64 | quote }}
+            - name: ORION_OSV_URL
+              value: {{ .Values.dependencyAudit.osvUrl | quote }}
+            - name: ORION_FIXES_APPLY_ENABLED
+              value: {{ .Values.fixes.applyEnabled | quote }}
+            - name: ORION_FIXES_AI_PROVIDER
+              value: {{ .Values.fixes.aiProvider | quote }}
+            {{- if .Values.fixes.existingSecret }}
+            - name: ORION_FIXES_GEMINI_API_KEY
+              valueFrom: { secretKeyRef: { name: {{ .Values.fixes.existingSecret | quote }}, key: gemini-api-key, optional: true } }
+            - name: ORION_FIXES_GROQ_API_KEY
+              valueFrom: { secretKeyRef: { name: {{ .Values.fixes.existingSecret | quote }}, key: groq-api-key, optional: true } }
+            - name: ORION_FIXES_AI_API_KEY
+              valueFrom: { secretKeyRef: { name: {{ .Values.fixes.existingSecret | quote }}, key: ai-api-key, optional: true } }
+            {{- end }}
             - name: LOGGING_STRUCTURED_FORMAT_CONSOLE
               value: logstash          # JSON logs (Spring Boot built-in) for Loki / ELK / CloudWatch
             - name: AWS_REGION
@@ -114,8 +141,8 @@ spec:
             - name: ORION_REMEDIATION_TOPIC_ARN
               value: "{{ .Values.externalInfra.remediationTopicArn }}"
             {{- end }}
-            # Σε πραγματικό AWS ΜΗΝ ορίσεις static AWS_ACCESS_KEY_ID/SECRET: IRSA μέσω ServiceAccount annotation
-            # (eks.amazonaws.com/role-arn). Το DefaultCredentialsProvider (+ sts dependency) το χρησιμοποιεί αυτόματα.
+            # On real AWS do not set static AWS_ACCESS_KEY_ID/SECRET: use IRSA via ServiceAccount annotation
+            # (eks.amazonaws.com/role-arn) so DefaultCredentialsProvider picks up temporary STS credentials.
           resources:
             {{- toYaml .Values.ingestionCore.resources | nindent 12 }}
           startupProbe:

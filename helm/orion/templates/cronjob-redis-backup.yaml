@@ -14,13 +14,46 @@ spec:
     spec:
       backoffLimit: 2
       activeDeadlineSeconds: 1800
+      ttlSecondsAfterFinished: 86400
       template:
         spec:
           serviceAccountName: {{ include "orion.fullname" . }}-backup
-          containers:
-            - name: redis-dump-s3
-              image: {{ .Values.backup.awsCliImage | quote }}
+          restartPolicy: OnFailure
+          securityContext: { runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: { type: RuntimeDefault } }
+          volumes:
+            - name: dump
+              emptyDir: { sizeLimit: 2Gi }
+            - name: tmp
+              emptyDir: { sizeLimit: 256Mi }
+          initContainers:
+            - name: redis-dump
+              image: {{ .Values.backup.redisImage | quote }}
+              securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
               env:
+                - name: REDISCLI_AUTH   # not -a: the password never shows up in the process list
+                  valueFrom: { secretKeyRef: { name: orion-infrastructure-secrets, key: redis-password } }
+                - name: REDIS_HOST
+                  value: {{ .Values.backup.redisHost | default .Values.externalInfra.redisHost | quote }}
+                - name: REDIS_PORT
+                  value: "6379"
+              command:
+                - sh
+                - -c
+                - |
+                  set -e
+                  # Network dump (like the Postgres job): no ReadWriteOnce PVC (Multi-Attach on another node),
+                  # and no assumption about /data/dump.rdb existing (AOF-only, snapshot not flushed yet).
+                  redis-cli -h "$REDIS_HOST" -p "$REDIS_PORT" --no-auth-warning --rdb /dump/dump.rdb
+                  test -s /dump/dump.rdb
+              volumeMounts:
+                - { name: dump, mountPath: /dump }
+          containers:
+            - name: upload
+              image: {{ .Values.backup.awsCliImage | quote }}
+              securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+              env:
+                - name: HOME
+                  value: /tmp
                 - name: S3_BACKUP_BUCKET
                   value: {{ .Values.backup.bucket | quote }}
                 - name: AWS_REGION
@@ -31,10 +64,7 @@ spec:
                 - |
                   set -e
                   TIMESTAMP=$(date +%Y%m%d_%H%M%S)
-                  aws s3 cp /data/dump.rdb "s3://${S3_BACKUP_BUCKET}/redis/dump_${TIMESTAMP}.rdb"
+                  aws s3 cp /dump/dump.rdb "s3://${S3_BACKUP_BUCKET}/redis/dump_${TIMESTAMP}.rdb" --only-show-errors
               volumeMounts:
-                - { name: redis-data, mountPath: /data, readOnly: true }
-          volumes:
-            - name: redis-data
-              persistentVolumeClaim: { claimName: {{ .Values.externalInfra.redisMasterPvc | quote }} }
-          restartPolicy: OnFailure
+                - { name: dump, mountPath: /dump, readOnly: true }
+                - { name: tmp, mountPath: /tmp }   # the AWS CLI unpacks itself into /tmp

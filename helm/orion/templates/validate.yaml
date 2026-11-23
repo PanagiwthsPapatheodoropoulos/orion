@@ -1,0 +1,4 @@
+{{- /* Renders nothing; only stops a deploy that would be unsafe. */ -}}
+{{- if and (not .Values.secrets.useExternalSecrets) (eq .Values.global.environment "production") (not .Values.secrets.adminBcryptHash) (not .Values.secrets.bootstrapToken) }}
+{{- fail "secrets.adminBcryptHash (or secrets.bootstrapToken) is required in production when secrets.useExternalSecrets=false: without it nobody can create the first administrator." }}
+{{- end }}

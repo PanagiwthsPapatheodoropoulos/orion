@@ -6,16 +6,15 @@ externalInfra:
   kafkaBootstrapServers: "orion-kafka-bootstrap.kafka.svc.cluster.local:9092"
   redisSentinelMaster: "orion-master"
   redisSentinelNodes: "orion-redis-sentinel.redis.svc.cluster.local:26379"
-  redisHost: "orion-redis-master.redis.svc.cluster.local" # για το rca-worker (χωρίς sentinel awareness)
-  redisMasterPvc: "redis-data-orion-redis-master-0" # μόνο για το redis-backup CronJob
+  redisHost: "orion-redis-master.redis.svc.cluster.local" # for rca-worker fallback without Sentinel
   postgresHost: "orion-postgres-rw.postgres.svc.cluster.local"
   postgresUser: "orion_admin"
   postgresJdbcUrl: "jdbc:postgresql://orion-postgres-rw.postgres.svc.cluster.local:5432/orion_db"
   postgresDb: "orion_db"
   awsRegion: "us-east-1"
-  # ΚΕΝΟ σε πραγματικό production (πραγματικό AWS + IRSA). Τιμή ΜΟΝΟ για staging Floci.
+  # Empty in production (uses real AWS + IRSA). Set only for staging Floci.
   awsEndpointOverride: ""
-  # Προαιρετικά: ρητά ARNs (αποφεύγουν sns:CreateTopic permission)
+  # Optional explicit ARNs (avoids sns:CreateTopic IAM permission)
   incidentsTopicArn: ""
   remediationTopicArn: ""
 
@@ -43,7 +42,7 @@ ingestionCore:
     maxReplicas: 10
     targetCPUUtilizationPercentage: 75
   vpa:
-    enabled: false # VPA + HPA στο ίδιο metric (CPU) συγκρούονται
+    enabled: false # VPA and HPA conflict when scaling on the same CPU metric
 
 rcaWorker:
   replicaCount: 2
@@ -66,12 +65,12 @@ remediationHandler:
       pullPolicy: IfNotPresent,
     }
   queueName: remediation-actions-queue
-  serviceAccountAnnotations: {} # π.χ. eks.amazonaws.com/role-arn: arn:aws:iam::...
-  # ΜΟΝΗ πηγή αλήθειας για monitored services: allowlist ingestion-core + registry handler + RBAC ανά namespace
-  targets:
-    checkout-service: { namespace: storefront, label_selector: "app=checkout" }
-    payment-service: { namespace: storefront, label_selector: "app=payment" }
-    orders-api: { namespace: storefront, label_selector: "app=orders-api" }
+  serviceAccountAnnotations: {} # e.g. eks.amazonaws.com/role-arn: arn:aws:iam::...
+  # Empty on purpose: this map becomes the monitored-services allowlist, the RBAC RoleBindings and the infra-watcher registry.
+  # Set your real services in your own values file, for example:
+  #   targets:
+  #     my-api: { namespace: my-namespace, label_selector: "app=my-api" }
+  targets: {}
   resources:
     requests: { cpu: 100m, memory: 128Mi }
     limits: { cpu: 300m, memory: 256Mi }
@@ -125,7 +124,7 @@ ingress:
     - secretName: orion-tls-certificate
       hosts: [orion.internal.domain]
 
-# Secrets: σε πραγματικό production useExternalSecrets: true (§8.5)
+# Secrets: always set useExternalSecrets=true in production
 secrets:
   useExternalSecrets: false
   jwtSecret: ""
@@ -133,16 +132,32 @@ secrets:
   internalSharedSecret: ""
   redisPassword: ""
   postgresPassword: ""
-  # bcrypt hash παραγόμενο ΕΚΤΟΣ Helm:  htpasswd -bnBC 10 "" 'password' | tr -d ':\n' | sed 's/^\$2y/\$2a/'
+  # Bcrypt hash generated outside Helm: htpasswd -bnBC 10 "" 'password' | tr -d ':\n' | sed 's/^\$2y/\$2a/'
   adminBcryptHash: ""
+  bootstrapToken: ""   # 24+ chars; lets the FIRST account be created through the UI/API when no admin hash is set
 
 backup:
   bucket: "orion-disaster-recovery-backups"
   postgresImage: "postgres:16-alpine"
-  awsCliImage: "amazon/aws-cli:latest"   # pin to a tested tag in production
-  serviceAccountAnnotations: {} # IRSA role με s3:PutObject
+  redisImage: "redis:7.2.5-alpine"   # only redis-cli is used; pin to a tag (or digest) you have tested
+  redisHost: ""                      # empty = externalInfra.redisHost (the master). Point it at a REPLICA service to keep the fork off the master
+  awsCliImage: "amazon/aws-cli:2.15.30"   # pinned: CI rejects :latest in the rendered chart. Use any 2.x tag you have tested
+  serviceAccountAnnotations: {} # IRSA role with s3:PutObject
+
+dependencyAudit:
+  enabled: true
+  intervalMs: 120000
+  osvUrl: "https://api.osv.dev"   # point at an internal OSV mirror for air-gapped clusters
+
+fixes:
+  applyEnabled: false      # no project folder is mounted in Kubernetes: patches stay suggestions
+  aiProvider: auto
+  existingSecret: ""       # Secret with OPTIONAL keys: gemini-api-key, groq-api-key, ai-api-key
 
 networkPolicy:
   enabled: true
   ingressControllerNamespace: ingress-nginx
   monitoringNamespace: monitoring
+  egress:
+    enabled: false         # turn on when the cluster has a default-deny Egress policy
+    extraPorts: []         # e.g. [6443] if your API server is not on 443

@@ -10,12 +10,12 @@ spec:
       restartPolicy: OnFailure
       containers:
         - name: bootstrap
-          image: ghcr.io/REPLACE_OWNER/orion/floci-init:latest # το CD το δημοσιεύει· άλλαξε owner
+          image: ghcr.io/REPLACE_OWNER/orion/floci-init:latest # published by CD; set owner before deploying
           env:
             - {
                 name: AWS_ENDPOINT_URL,
                 value: "http://floci.orion.svc.cluster.local:4566",
               }
             - { name: FLOCI_DEFAULT_REGION, value: "us-east-1" }
-            - { name: AWS_ACCESS_KEY_ID, value: "test" } # μόνο Floci
-            - { name: AWS_SECRET_ACCESS_KEY, value: "test" } # μόνο Floci
+            - { name: AWS_ACCESS_KEY_ID, value: "test" } # Floci dev credentials
+            - { name: AWS_SECRET_ACCESS_KEY, value: "test" } # Floci dev credentials
