@@ -40,13 +40,15 @@ function generateOtlpPayload() {
     Array.from({ length: n }, () =>
       Math.floor(Math.random() * 16).toString(16),
     ).join("");
-  const nowNanos = Date.now() * 1000000;
+  // exact decimal strings: milliseconds + "000000", never a float multiplication (1.7e18 > MAX_SAFE_INTEGER)
+  const nowMs = Date.now();
+  const nanos = (ms) => `${ms}000000`;
   const traceId = hex(32);
   const status = { code: isError ? 2 : 1 };
   const base = {
     traceId,
-    startTimeUnixNano: nowNanos - 50000000,
-    endTimeUnixNano: nowNanos,
+    startTimeUnixNano: nanos(nowMs - 50),
+    endTimeUnixNano: nanos(nowMs),
     status,
   };
 
