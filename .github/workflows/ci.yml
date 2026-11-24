@@ -1,4 +1,4 @@
-name: ORION CI — Verification & Testing
+name: ORION CI - Verification & Testing
 
 on:
   push: { branches: [develop] }   # main is verified by the CD workflow's `verify` job
@@ -16,6 +16,7 @@ jobs:
   unit-test-ingestion-core:
     name: Java Unit Tests (H2, no external deps)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       SPRING_PROFILES_ACTIVE: test
     steps:
@@ -28,8 +29,9 @@ jobs:
           mvn clean test -B -Dtest='!*IntegrationTest' -Dspring.profiles.active=test
 
   integration-test-ingestion-core:
-    name: Java Integration Tests (Testcontainers — needs Docker)
+    name: Java Integration Tests (Testcontainers - needs Docker)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -42,6 +44,7 @@ jobs:
   lint-infra:
     name: Helm lint & Compose validation
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       ORION_JWT_SECRET: ci-only-jwt-secret-0123456789abcdef
       ORION_INTERNAL_SHARED_SECRET: ci-only-internal-secret-0123456789
@@ -49,21 +52,74 @@ jobs:
       POSTGRES_PASSWORD: ci
       ORION_ADMIN_PASSWORD: ci-only-admin-password
       GRAFANA_ADMIN_PASSWORD: ci
+      FLOCI_IMAGE_TAG: ci
     steps:
       - uses: actions/checkout@v4
       - uses: azure/setup-helm@v4
         with: { version: v3.14.0 }
+
+      - name: No emulator state, secrets or keys tracked in git
+        run: |
+          if git ls-files | grep -E '^(floci_data/|\.env$|infra/tls/.*\.(key|crt)$)'; then
+            echo "These files must not be committed: git rm -r --cached them and add them to .gitignore"
+            exit 1
+          fi
+
+      - name: No mojibake (UTF-8 text mis-decoded as Windows-1253) in tracked files
+        run: |
+          if git grep -nI -e 'β€' -e 'Γ—' -e 'Β·' -- . ':!.github/workflows/ci.yml' ':!tools/fix_mojibake.py'; then
+            echo "Mis-decoded text found. Repair with: python tools/fix_mojibake.py --write"
+            exit 1
+          fi
+
+      - name: Browser SDK copies are identical
+        run: cmp tools/orion-extension/orion-web.js ui/public/orion-web.js
+
       - name: Compose file is valid
-        run: docker compose config -q
+        run: docker compose --profile observability config -q
+
+      - name: Compose exposure guard (loopback-only ports, docker.sock read-write only on floci)
+        run: |
+          docker compose --profile observability config --format json > /tmp/compose.json
+          OPEN=$(jq -r '.services | to_entries[] | .key as $s | .value.ports[]? | select((.host_ip // "0.0.0.0") != "127.0.0.1") | "\($s) -> \(.published):\(.target)"' /tmp/compose.json)
+          if [ -n "$OPEN" ]; then echo "Published outside 127.0.0.1 by default:"; echo "$OPEN"; exit 1; fi
+          SOCK=$(jq -r '.services | to_entries[] | select(.key != "floci") | .key as $s | .value.volumes[]? | select(.source == "/var/run/docker.sock" and ((.read_only // false) == false)) | $s' /tmp/compose.json)
+          if [ -n "$SOCK" ]; then echo "docker.sock is mounted read-write on: $SOCK"; exit 1; fi
+
       - name: Helm lint and render (dev and prod values)
         run: |
           helm lint helm/orion -f helm/orion/values-dev.yaml
-          helm template orion-dev helm/orion -f helm/orion/values-dev.yaml > /dev/null
-          helm template orion-prod helm/orion -f helm/orion/values-prod.yaml > /dev/null
+          helm template orion-dev helm/orion -f helm/orion/values-dev.yaml > /tmp/dev.yaml
+          helm template orion-prod helm/orion -f helm/orion/values-prod.yaml > /tmp/prod.yaml
+
+      - name: No floating image tags in the rendered chart
+        run: |
+          if grep -nE 'image: *"?[^" ]+:latest"?' /tmp/dev.yaml /tmp/prod.yaml; then
+            echo "Pin these images to a tested tag"
+            exit 1
+          fi
+
+      - name: Validate rendered manifests against the Kubernetes schemas
+        run: |
+          for f in dev prod; do
+            docker run --rm -i ghcr.io/yannh/kubeconform:v0.6.7 \
+              -strict -summary -ignore-missing-schemas -kubernetes-version 1.29.0 - < /tmp/$f.yaml
+          done
+
+  dependency-scan:
+    name: Dependency vulnerabilities (OSV)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scan manifests and lockfiles of every module
+        # verify the tag exists for you; the job fails the PR when a known vulnerability is found
+        run: docker run --rm -v "$PWD:/src" ghcr.io/google/osv-scanner:v1.9.2 --config=/src/.osv-scanner.toml --recursive /src
 
   secret-scan:
     name: Secret scan
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read
@@ -77,6 +133,7 @@ jobs:
   test-rca-worker:
     name: Python RCA Worker Tests
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -86,18 +143,30 @@ jobs:
           pip install -r requirements-dev.txt
           python -m pytest tests/
 
+  test-remediation-lambda:
+    name: Python Remediation Executor Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: "pip" }
+      - run: |
+          cd remediation-lambda
+          pip install -r requirements-dev.txt
+          python -m pytest tests/
+
   test-ui:
     name: React UI Tests & Build (Tailwind v4)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          {
-            node-version: 22,
-            cache: "npm",
-            cache-dependency-path: ui/package-lock.json,
-          }
+          node-version: 22
+          cache: "npm"
+          cache-dependency-path: ui/package-lock.json
       - run: |
           cd ui
           npm ci
