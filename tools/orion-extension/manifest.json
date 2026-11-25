@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "ORION Companion",
+  "version": "0.1.0",
+  "description": "Instrument a localhost tab with ORION telemetry and copy the full ORION report for an AI assistant.",
+  "permissions": ["storage", "scripting", "tabs", "clipboardWrite"],
+  "host_permissions": ["http://localhost/*", "http://127.0.0.1/*"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_popup": "popup.html" }
+}

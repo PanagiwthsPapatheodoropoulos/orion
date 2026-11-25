@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+  body { width: 340px; font: 12px system-ui; background: #0b1220; color: #e5e7eb; margin: 0; padding: 12px; }
+  button, input { font: inherit; }
+  button { width: 100%; margin: 4px 0; padding: 7px; border-radius: 6px; border: 1px solid #334155; background: #1e293b; color: #fff; cursor: pointer; }
+  input { width: 100%; box-sizing: border-box; padding: 5px; background: #0f172a; color: #fff; border: 1px solid #334155; border-radius: 6px; }
+  .f { padding: 4px 0; border-bottom: 1px solid #1e293b; } .sev { font-weight: 700; }
+  #msg { color: #67e8f9; min-height: 1.2em; }
+</style>
+<input id="url" placeholder="ORION url (http://localhost:52305)">
+<button id="copy">Copy full report for AI</button>
+<button id="inst">Instrument this tab</button>
+<div id="msg"></div>
+<div id="list">loading...</div>
+<script src="popup.js"></script>

@@ -123,7 +123,8 @@ function parse(loc) {
 
 async function resolve(file, fn) {
   const key = file + '|' + fn;
-  if (resolved.has(key)) return resolved.get(key);
+  const hit = resolved.get(key);
+  if (hit && (hit.uri || Date.now() - hit.at < 120_000)) return hit.uri;   // a miss is retried after 2 min
   const base = path.posix.basename(file);
   const hits = await vscode.workspace.findFiles('**/' + base, '**/{node_modules,target,dist,build,.git}/**', 20);
   let best = null;
@@ -139,7 +140,7 @@ async function resolve(file, fn) {
       if (score > bestScore) { best = h; bestScore = score; }
     }
   }
-  resolved.set(key, best);
+  resolved.set(key, { uri: best, at: Date.now() });
   return best;
 }
 

@@ -102,7 +102,59 @@ def silent_failure():
     return t
 
 
-SCENARIOS = [n_plus_one, slow_query, silent_exception, sequential_calls, retry_storm, silent_failure]
+def connection_refused():
+    t = Trace("shop-api")
+    root = t.span("GET /pay", 2, 0, 60, error=True, attrs={"http.method": "GET", "http.route": "/pay", "http.status_code": 502})
+    t.span("GET payments", 3, 10, 30, root, error=True,
+           attrs={"http.method": "GET", "http.url": "http://payments:8080/charge", "peer.service": "payments"},
+           exception=("java.net.ConnectException", "Connection refused: payments/172.18.0.5:8080", ""))
+    return t
+
+
+def slow_interaction():
+    t = Trace("shop-web", "webjs")
+    act = 'click: "Run optimization"'
+    root = t.span(act, 1, 0, 3200, attrs={"orion.span.type": "interaction", "orion.ui.action": act,
+                                          "orion.ui.target": "button#run", "orion.page.route": "/portfolio"})
+    call = t.span("HTTP POST /api/optimize", 3, 40, 2900, root,
+                  attrs={"http.request.method": "POST", "url.full": "http://localhost:8000/api/optimize",
+                         "server.address": "localhost", "server.port": 8000, "http.response.status_code": 200})
+    srv = t.span("POST /api/optimize", 2, 120, 2700, call, attrs={"http.route": "/api/optimize", "http.request.method": "POST"})
+    db(t, srv, 150, 2500, f"SELECT * FROM positions WHERE portfolio_id = {random.randint(1, 99)}")
+    t.span("ui render", 1, 2960, 170, root, attrs={"orion.span.type": "render"})
+    return t
+
+
+def js_error():
+    t = Trace("shop-web", "webjs")
+    stack = ("TypeError: Cannot read properties of undefined (reading 'price')\n"
+             "    at Cart (http://localhost:5173/src/Cart.tsx?t=17:42:13)\n"
+             "    at renderWithHooks (http://localhost:5173/node_modules/.vite/deps/react-dom.js:1:1)")
+    t.span("js error: Cannot read properties of undefined", 1, 0, 1, error=True,
+           attrs={"orion.span.type": "js_error", "orion.page.route": "/cart", "orion.error.kind": "js",
+                  "orion.ui.action": 'click: "Add to cart"', "orion.browser": "Chrome 126"},
+           exception=("TypeError", "Cannot read properties of undefined (reading 'price')", stack))
+    return t
+
+
+def client_storm():
+    t = Trace("shop-web", "webjs")
+    t.span("request storm: GET /api/portfolio", 1, 0, 1,
+           attrs={"orion.span.type": "request_storm", "orion.storm.signature": "GET /api/portfolio", "orion.storm.count": 47,
+                  "orion.storm.window_ms": 9000, "orion.storm.status": "401", "orion.page.route": "/portfolio"})
+    return t
+
+
+def web_vitals():
+    t = Trace("shop-web", "webjs")
+    t.span("web vitals /portfolio", 1, 0, 1,
+           attrs={"orion.span.type": "vitals", "orion.page.route": "/portfolio", "web.vitals.lcp": 5200,
+                  "web.vitals.lcp.element": "img#hero", "web.vitals.inp": 640, "web.vitals.ttfb": 300, "web.vitals.tbt": 900})
+    return t
+
+
+SCENARIOS = [n_plus_one, slow_query, silent_exception, sequential_calls, retry_storm, silent_failure, connection_refused,
+             slow_interaction, js_error, client_storm, web_vitals]
 
 if __name__ == "__main__":
     for make in SCENARIOS:
