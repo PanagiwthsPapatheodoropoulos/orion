@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo, useDeferredValue, memo } from 'react';
 import {
   Terminal,
   X,
@@ -16,6 +16,9 @@ import {
 } from 'lucide-react';
 
 import { apiRequest } from '../api/client';
+import { useEscape } from '../hooks/useEscape';
+import { useUi } from './ui/Toaster';
+import { copyText } from '../lib/clipboard';
 
 interface ContainerInfo {
   Id: string;
@@ -27,6 +30,23 @@ interface ContainerInfo {
 }
 
 const MAX_LINES = 2000;
+const RENDER_LIMIT = 500;   // the DOM only ever holds this many lines; copy / download still use everything fetched
+
+interface LogRow { id: number; text: string; cls: string }
+let logSeq = 0;             // stable keys: a line keeps its identity when older lines are dropped
+
+const lineClass = (line: string): string => {
+  if (/ERROR|Exception|fatal|Failed/.test(line)) return 'text-red-400';
+  if (/WARN|Warning/.test(line)) return 'text-amber-400';
+  if (/Started|ready|200 OK/.test(line)) return 'text-emerald-400';
+  return 'text-gray-300';
+};
+const toRows = (lines: string[]): LogRow[] => lines.map((text) => ({ id: logSeq++, text, cls: lineClass(text) }));
+
+const LogLine = memo(({ text, cls }: { text: string; cls: string }) => (
+  <div className={`leading-relaxed whitespace-pre-wrap break-all ${cls}`}>{text}</div>
+));
+LogLine.displayName = 'LogLine';
 
 interface ContainerLogsModalProps {
   isOpen: boolean;
@@ -38,7 +58,7 @@ interface ContainerLogsModalProps {
 export const ContainerLogsModal: React.FC<ContainerLogsModalProps> = ({ isOpen, onClose, initialProjectFilter, isAdmin }) => {
   const [containers, setContainers] = useState<ContainerInfo[]>([]);
   const [selectedContainerId, setSelectedContainerId] = useState<string>('');
-  const [logs, setLogs] = useState<string[]>([]);
+  const [logs, setLogs] = useState<LogRow[]>([]);
   const [loadingContainers, setLoadingContainers] = useState(false);
   const [loadingLogs, setLoadingLogs] = useState(false);
   const [tailCount, setTailCount] = useState<number>(100);
@@ -48,7 +68,10 @@ export const ContainerLogsModal: React.FC<ContainerLogsModalProps> = ({ isOpen, 
   const [selectedProjectFilter, setSelectedProjectFilter] = useState<string>('all');
   const [unavailable, setUnavailable] = useState<string | null>(null);
   const [cleanup, setCleanup] = useState(false);
-  const [cleanupMsg, setCleanupMsg] = useState<string | null>(null);
+  const { toast, confirm } = useUi();
+  const [showAll, setShowAll] = useState(false);
+  const scopeAll = !!isAdmin && showAll;                 // the server enforces this too: only an admin can widen the scope
+  const allQ = scopeAll ? 'all=true' : '';
 
   useEffect(() => {
     if (isOpen) setSelectedProjectFilter(initialProjectFilter ?? 'all');
@@ -69,7 +92,7 @@ export const ContainerLogsModal: React.FC<ContainerLogsModalProps> = ({ isOpen, 
   const fetchContainers = useCallback(async () => {
     try {
       setLoadingContainers(true);
-      const data = await apiRequest<ContainerInfo[]>('/containers');
+      const data = await apiRequest<ContainerInfo[]>(`/containers${allQ ? `?${allQ}` : ''}`);
       setContainers(data);
       setUnavailable(null);
       // never auto-pick a container: logs are read only after the user chooses one
@@ -84,7 +107,7 @@ export const ContainerLogsModal: React.FC<ContainerLogsModalProps> = ({ isOpen, 
     } finally {
       setLoadingContainers(false);
     }
-  }, []);
+  }, [allQ]);
 
   const fetchLogs = useCallback(async (containerId: string, tail: number, incremental = false) => {
     if (!containerId) return;
@@ -94,21 +117,23 @@ export const ContainerLogsModal: React.FC<ContainerLogsModalProps> = ({ isOpen, 
     try {
       if (!incremental) setLoadingLogs(true);
       const q = incremental ? `since=${encodeURIComponent(cursorRef.current!)}` : `tail=${tail}`;
-      const res = await apiRequest<{ lines: string[]; cursor: string }>(`/containers/${containerId}/logs?${q}`);
+      const res = await apiRequest<{ lines: string[]; cursor: string }>(`/containers/${containerId}/logs?${q}${allQ ? `&${allQ}` : ''}`);
       if (gen !== genRef.current) return;   // another container / tail was selected meanwhile
       cursorRef.current = res.cursor;
       setLogs((prev) => incremental
-        ? (res.lines.length ? [...prev, ...res.lines].slice(-MAX_LINES) : prev)   // no new lines: no re-render
-        : res.lines);
+        ? (res.lines.length ? [...prev, ...toRows(res.lines)].slice(-MAX_LINES) : prev)   // no new lines: no re-render
+        : toRows(res.lines));
     } catch (err) {
       if (!incremental && gen === genRef.current) {
-        setLogs([`Error reading container logs: ${err instanceof Error ? err.message : String(err)}`]);
+        setLogs(toRows([`Error reading container logs: ${err instanceof Error ? err.message : String(err)}`]));
       }
     } finally {
-      inFlight.current = false;
-      if (!incremental) setLoadingLogs(false);
+      if (gen === genRef.current) {   // an answer for a replaced selection must not clear the state of the new one
+        inFlight.current = false;
+        if (!incremental) setLoadingLogs(false);
+      }
     }
-  }, []);
+  }, [allQ]);
 
   // Initial load
   useEffect(() => {
@@ -125,6 +150,8 @@ export const ContainerLogsModal: React.FC<ContainerLogsModalProps> = ({ isOpen, 
   useEffect(() => {
     cursorRef.current = null;   // new container or tail: start over
     genRef.current++;           // drops any answer still in flight for the previous selection
+    inFlight.current = false;   // the dropped request can no longer release these itself
+    setLoadingLogs(false);
     setLogs([]);
     if (isOpen && selectedContainerId) fetchLogs(selectedContainerId, tailCount);
   }, [isOpen, selectedContainerId, tailCount, fetchLogs]);
@@ -160,16 +187,19 @@ export const ContainerLogsModal: React.FC<ContainerLogsModalProps> = ({ isOpen, 
     };
   }, [isOpen, isLiveStreaming, selectedContainerId, tailCount, fetchLogs]);
 
-  const handleCopyLogs = () => {
-    navigator.clipboard.writeText(logs.join('\n'));
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  const handleCopyLogs = async () => {
+    if (await copyText(logs.map((l) => l.text).join('\n'))) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } else {
+      toast('error', 'Copy is blocked by the browser. Select the lines and press Ctrl+C.');
+    }
   };
 
   const handleDownloadLogs = () => {
     const selected = containers.find((c) => c.Id === selectedContainerId);
     const name = selected ? selected.Names[0]?.replace(/^\//, '') : 'container';
-    const blob = new Blob([logs.join('\n')], { type: 'text/plain;charset=utf-8' });
+    const blob = new Blob([logs.map((l) => l.text).join('\n')], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
@@ -182,26 +212,43 @@ export const ContainerLogsModal: React.FC<ContainerLogsModalProps> = ({ isOpen, 
 
   const removeOne = async (c: ContainerInfo) => {
     const name = c.Names[0]?.replace(/^\//, '');
-    if (!window.confirm(`Remove stopped container '${name}'? (${c.Status})`)) return;
+    if (!(await confirm({
+      title: `Remove '${name}'?`,
+      message: `This container is stopped (${c.Status}). It will be deleted from Docker.`,
+      confirmLabel: 'Remove', danger: true,
+    }))) return;
     try {
-      await apiRequest(`/containers/${c.Id}`, { method: 'DELETE' });
-      setCleanupMsg(`Removed ${name}`);
+      await apiRequest(`/containers/${c.Id}${allQ ? `?${allQ}` : ''}`, { method: 'DELETE' });
+      toast('success', `Removed ${name}`);
       fetchContainers();
-    } catch (e) { setCleanupMsg(e instanceof Error ? e.message : 'Remove failed'); }
+    } catch (e) { toast('error', e instanceof Error ? e.message : 'Remove failed'); }
   };
 
   const pruneExited = async () => {
-    const scope = selectedProjectFilter === 'all' ? '' : `?project=${encodeURIComponent(selectedProjectFilter)}`;
+    const params = [selectedProjectFilter === 'all' ? '' : `project=${encodeURIComponent(selectedProjectFilter)}`, allQ].filter(Boolean);
+    const scope = params.length ? `?${params.join('&')}` : '';
     const n = containers.filter((c) => isDead(c) && (selectedProjectFilter === 'all'
       || (c.Labels?.['com.docker.compose.project'] || 'standalone') === selectedProjectFilter)).length;
-    if (n === 0 || !window.confirm(`Remove ${n} stopped container(s)${scope ? ` of '${selectedProjectFilter}'` : ' on this Docker host'}? Running containers and ORION itself are never touched.`)) return;
+    if (n === 0) return;
+    if (!(await confirm({
+      title: `Remove ${n} stopped container${n === 1 ? '' : 's'}?`,
+      message: `${selectedProjectFilter !== 'all' ? `Only containers of '${selectedProjectFilter}'.` : scopeAll ? 'Every stopped container on this Docker host.' : 'Stopped containers of your connected apps.'} Running containers and ORION itself are never touched.`,
+      confirmLabel: 'Remove all', danger: true,
+    }))) return;
     try {
       const r = await apiRequest<{ removed: string[]; failed: string[] }>(`/containers/prune${scope}`, { method: 'POST' });
-      setCleanupMsg(`Removed ${r.removed.length}${r.failed.length ? `, ${r.failed.length} failed` : ''}`);
+      toast(r.failed.length ? 'info' : 'success', `Removed ${r.removed.length}${r.failed.length ? `, ${r.failed.length} failed` : ''}`);
       fetchContainers();
-    } catch (e) { setCleanupMsg(e instanceof Error ? e.message : 'Prune failed'); }
+    } catch (e) { toast('error', e instanceof Error ? e.message : 'Prune failed'); }
   };
 
+  const deferredQuery = useDeferredValue(searchQuery);
+  const filtered = useMemo(() => {
+    const q = deferredQuery.trim().toLowerCase();
+    return q ? logs.filter((l) => l.text.toLowerCase().includes(q)) : logs;
+  }, [logs, deferredQuery]);
+
+  useEscape(isOpen, onClose);
   if (!isOpen) return null;
 
   // Group containers by project
@@ -220,13 +267,12 @@ export const ContainerLogsModal: React.FC<ContainerLogsModalProps> = ({ isOpen, 
     ? selectedContainer.Names[0]?.replace(/^\//, '')
     : 'None';
 
-  const visibleLogs = searchQuery
-    ? logs.filter((l) => l.toLowerCase().includes(searchQuery.toLowerCase()))
-    : logs;
+  const visibleLogs = filtered.length > RENDER_LIMIT ? filtered.slice(-RENDER_LIMIT) : filtered;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="bg-surface border border-border rounded-xl shadow-2xl w-full max-w-5xl h-[88vh] overflow-hidden flex flex-col">
+    <div className="orion-fade fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4"
+      onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="orion-pop bg-surface border border-border rounded-xl shadow-2xl w-full max-w-5xl h-[88vh] overflow-hidden flex flex-col">
         {/* Header */}
         <div className="px-6 py-3.5 border-b border-border flex items-center justify-between bg-surface/60">
           <div className="flex items-center gap-3">
@@ -243,7 +289,7 @@ export const ContainerLogsModal: React.FC<ContainerLogsModalProps> = ({ isOpen, 
                 </span>
               </div>
               <p className="text-xs text-gray-400">
-                Inspect raw stdout/stderr logs and health status across all local containers.
+                Logs and health of the apps you connected. Other containers on this Docker host are not listed.
               </p>
             </div>
           </div>
@@ -288,7 +334,6 @@ export const ContainerLogsModal: React.FC<ContainerLogsModalProps> = ({ isOpen, 
                   Prune exited ({filteredContainers.filter(isDead).length})
                 </button>
               )}
-              {cleanupMsg && <p className="text-[10px] text-cyan-300">{cleanupMsg}</p>}
               <div className="flex flex-wrap gap-1">
                 <button
                   type="button"
@@ -301,6 +346,12 @@ export const ContainerLogsModal: React.FC<ContainerLogsModalProps> = ({ isOpen, 
                 >
                   All ({containers.length})
                 </button>
+                {isAdmin && (
+                  <label className="order-last flex basis-full cursor-pointer items-start gap-2 pt-1 text-[10px] text-gray-400">
+                    <input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} className="mt-0.5" />
+                    <span>Also show containers of apps I have <strong>not</strong> connected (admin only, whole Docker host)</span>
+                  </label>
+                )}
                 {projects.map((proj) => (
                   <button
                     key={proj}
@@ -321,7 +372,7 @@ export const ContainerLogsModal: React.FC<ContainerLogsModalProps> = ({ isOpen, 
             {/* Container List */}
             <div className="flex-1 overflow-y-auto p-2 space-y-1.5">
               {filteredContainers.length === 0 ? (
-                <div className="p-4 text-center text-xs text-gray-500">{unavailable ?? 'No containers found.'}</div>
+                <div className="p-4 text-center text-xs text-gray-500">{unavailable ?? (scopeAll ? 'No containers found.' : 'No containers of connected apps. Connect an app under Projects & Apps first.')}</div>
               ) : (
                 filteredContainers.map((c) => {
                   const name = c.Names[0]?.replace(/^\//, '');
@@ -498,36 +549,14 @@ export const ContainerLogsModal: React.FC<ContainerLogsModalProps> = ({ isOpen, 
                   {searchQuery ? 'No log lines match your query.' : 'No log lines recorded for this container.'}
                 </div>
               ) : (
-                visibleLogs.map((line, idx) => {
-                  const isError =
-                    line.includes('ERROR') ||
-                    line.includes('Exception') ||
-                    line.includes('fatal') ||
-                    line.includes('Failed');
-                  const isWarn = line.includes('WARN') || line.includes('Warning');
-                  const isSuccess = line.includes('Started') || line.includes('ready') || line.includes('200 OK');
-
-                  let colorClass = 'text-gray-300';
-                  if (isError) colorClass = 'text-red-400';
-                  else if (isWarn) colorClass = 'text-amber-400';
-                  else if (isSuccess) colorClass = 'text-emerald-400';
-
-                  return (
-                    <div key={idx} className={`leading-relaxed whitespace-pre-wrap break-all ${colorClass}`}>
-                      <span className="text-gray-600 select-none mr-2 font-mono text-[10px]">
-                        {(idx + 1).toString().padStart(3, ' ')}
-                      </span>
-                      {line}
-                    </div>
-                  );
-                })
+                visibleLogs.map((l) => <LogLine key={l.id} text={l.text} cls={l.cls} />)
               )}
             </div>
 
             {/* Terminal Footer Info */}
             <div className="px-4 py-1.5 border-t border-border/80 bg-background/80 flex items-center justify-between text-[11px] font-mono text-gray-500">
               <div className="flex items-center gap-3">
-                <span>Lines: {visibleLogs.length}</span>
+                <span>Lines: {visibleLogs.length}{filtered.length > visibleLogs.length ? ` of ${filtered.length} (newest shown, filter to narrow)` : ''}</span>
                 {searchQuery && <span className="text-primary">Filtered from {logs.length}</span>}
               </div>
               <div className="flex items-center gap-2">

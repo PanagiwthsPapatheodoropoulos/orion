@@ -2,10 +2,14 @@ import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { X, Copy, Check, Wrench, ClipboardList } from 'lucide-react';
 import { apiRequest } from '../api/client';
-import { Finding, FINDINGS_KEY, FixSuggestion, SEVERITY_STYLE, SourceContext, TYPE_META, buildFixBrief, timeAgo } from '../lib/findings';
+import { Finding, FINDINGS_KEY, FixSuggestion, SEVERITY_STYLE, SourceContext, TYPE_META, buildFixBrief, statusLabel, timeAgo } from '../lib/findings';
 import { IncidentTimeline } from './IncidentTimeline';
 import { PatchPanel } from './PatchPanel';
 import { TraceWaterfall } from './TraceWaterfall';
+import { useEscape } from '../hooks/useEscape';
+import { useUi } from './ui/Toaster';
+import { copyText } from '../lib/clipboard';
+import { useLive } from '../hooks/useLive';
 
 interface Props {
   finding: Finding | null;
@@ -18,13 +22,17 @@ const IN_FLIGHT = ['PROPOSED', 'APPROVED', 'AUTO_APPROVED', 'DISPATCHED'];
 
 const CopyButton: React.FC<{ text: string; label?: string }> = ({ text, label }) => {
   const [done, setDone] = useState(false);
+  const { toast } = useUi();
   return (
     <button
       type="button"
-      onClick={() => {
-        navigator.clipboard.writeText(text);
-        setDone(true);
-        setTimeout(() => setDone(false), 1500);
+      onClick={async () => {
+        if (await copyText(text)) {
+          setDone(true);
+          setTimeout(() => setDone(false), 1500);
+        } else {
+          toast('error', 'Copy is blocked by the browser.');
+        }
       }}
       className="flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded border border-border bg-background text-gray-400 hover:text-white cursor-pointer"
     >
@@ -34,24 +42,56 @@ const CopyButton: React.FC<{ text: string; label?: string }> = ({ text, label })
   );
 };
 
+const WAIT_PARTS: [string, string, string][] = [
+  ['backendMs', 'Backend', 'bg-red-500'],
+  ['networkMs', 'Network', 'bg-amber-500'],
+  ['renderMs', 'UI render', 'bg-violet-500'],
+  ['blockedMs', 'Main thread blocked', 'bg-pink-500'],
+  ['idleMs', 'Other client time', 'bg-slate-500'],
+];
+
+const InteractionBreakdown: React.FC<{ ev: Record<string, unknown> }> = ({ ev }) => {
+  const total = Math.max(1, Number(ev.durationMs) || 0);
+  const parts = WAIT_PARTS.map(([k, label, cls]) => ({ label, cls, ms: Number(ev[k]) || 0 })).filter((p) => p.ms > 0);
+  if (parts.length === 0) return null;
+  return (
+    <section className="space-y-1.5">
+      <h3 className="text-xs font-bold uppercase tracking-wider text-gray-400">What the user waited for ({Math.round(total)} ms)</h3>
+      <div className="flex h-3 w-full overflow-hidden rounded bg-slate-900">
+        {parts.map((p) => (
+          <div key={p.label} className={p.cls} style={{ width: `${(p.ms / total) * 100}%` }} title={`${p.label}: ${Math.round(p.ms)} ms`} />
+        ))}
+      </div>
+      <div className="flex flex-wrap gap-x-3 gap-y-1 text-[10px] font-mono text-gray-400">
+        {parts.map((p) => (
+          <span key={p.label}><span className={`mr-1 inline-block h-2 w-2 rounded-sm ${p.cls}`} />{p.label} {Math.round(p.ms)} ms</span>
+        ))}
+      </div>
+    </section>
+  );
+};
+
 export const FindingDrawer: React.FC<Props> = ({ finding, onClose, canOperate, isAdmin }) => {
   const qc = useQueryClient();
+  const { connected } = useLive();
   const [fixMsg, setFixMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [openTrace, setOpenTrace] = useState<string | null>(null);
+  useEscape(!!finding, onClose);
 
   const detail = useQuery({
     queryKey: [...FINDINGS_KEY, 'detail', finding?.id],
     queryFn: () => apiRequest<Finding>(`/findings/${finding!.id}`),
     enabled: !!finding,
-    refetchInterval: (q) => (IN_FLIGHT.includes(q.state.data?.fixActionState ?? '') ? 5_000 : false),
+    refetchInterval: (q) => (!connected && IN_FLIGHT.includes(q.state.data?.fixActionState ?? '') ? 5_000 : false),   // REMEDIATION_EVENT pushes it while live
   });
 
   // same cache entry as PatchPanel: no extra request
   const src = useQuery({
-    queryKey: [...FINDINGS_KEY, 'source', finding?.id],
+    queryKey: ['finding-source', finding?.id],   // outside the 'findings' prefix: live finding events no longer re-walk the project
     queryFn: () => apiRequest<SourceContext>(`/findings/${finding!.id}/source`),
-    enabled: !!finding && (finding.source !== 'INFRA' || finding.type === 'LOG_ERROR'),
+    enabled: !!finding,
+    staleTime: 60_000,
   });
 
   const statusMut = useMutation({
@@ -81,13 +121,13 @@ export const FindingDrawer: React.FC<Props> = ({ finding, onClose, canOperate, i
   const evidence = Object.entries(f.evidence ?? {}).filter(([, v]) => v !== null && v !== undefined && v !== '');
 
   return (
-    <div className="fixed right-0 top-0 h-full w-[34rem] max-w-full bg-surface border-l border-border p-6 shadow-2xl z-50 overflow-y-auto space-y-4">
+    <div className="orion-slide-in fixed right-0 top-0 h-full w-[34rem] max-w-full bg-surface border-l border-border p-6 shadow-2xl z-50 overflow-y-auto space-y-4">
       <div className="flex items-start justify-between gap-3">
         <div className="space-y-1">
           <div className="flex items-center gap-2">
             <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${SEVERITY_STYLE[f.severity]}`}>{f.severity}</span>
             <span className="text-[11px] text-gray-400 font-mono">{TYPE_META[f.type]?.label ?? f.type}</span>
-            <span className="text-[11px] text-gray-600 font-mono">{f.status}</span>
+            <span className="text-[11px] text-gray-600 font-mono">{statusLabel(f.status)}</span>
           </div>
           <h2 className="text-base font-bold text-white leading-snug">{f.title}</h2>
           <div className="text-[11px] text-gray-500 font-mono">{f.service} · {f.occurrences}× · first {timeAgo(f.firstSeen)} · last {timeAgo(f.lastSeen)}</div>
@@ -96,13 +136,21 @@ export const FindingDrawer: React.FC<Props> = ({ finding, onClose, canOperate, i
       </div>
 
       <p className="text-sm text-gray-300">{f.summary}</p>
+      {f.status === 'AUTO_RESOLVED' && (
+        <p className="text-[11px] text-sky-300 bg-sky-950/30 border border-sky-800/40 rounded px-3 py-2">
+          This finding stopped appearing, so ORION moved it to Ignored. It returns to Open by itself if the problem comes back.
+        </p>
+      )}
 
       <div className="flex flex-wrap items-center gap-2">
         <CopyButton text={buildFixBrief(f, src.data)} label="Copy fix brief (paste into your editor / AI assistant)" />
-        {canOperate && f.status !== 'ACKNOWLEDGED' && (
+        {canOperate && ['RESOLVED', 'AUTO_RESOLVED', 'IGNORED'].includes(f.status) && (
+          <button onClick={() => statusMut.mutate('OPEN')} className="text-[11px] px-2 py-1 rounded bg-primary hover:bg-blue-600 text-white cursor-pointer">Re-open</button>
+        )}
+        {canOperate && !['RESOLVED', 'AUTO_RESOLVED', 'IGNORED'].includes(f.status) && f.status !== 'ACKNOWLEDGED' && (
           <button onClick={() => statusMut.mutate('ACKNOWLEDGED')} className="text-[11px] px-2 py-1 rounded border border-border text-gray-300 hover:text-white cursor-pointer">Acknowledge</button>
         )}
-        {canOperate && (
+        {canOperate && !['RESOLVED', 'AUTO_RESOLVED', 'IGNORED'].includes(f.status) && (
           <>
             <button onClick={() => statusMut.mutate('RESOLVED')} className="text-[11px] px-2 py-1 rounded bg-emerald-700 hover:bg-emerald-600 text-white cursor-pointer">Mark resolved</button>
             <button onClick={() => statusMut.mutate('IGNORED')} className="text-[11px] px-2 py-1 rounded border border-border text-gray-400 hover:text-white cursor-pointer">Ignore</button>
@@ -110,6 +158,8 @@ export const FindingDrawer: React.FC<Props> = ({ finding, onClose, canOperate, i
         )}
       </div>
       {error && <p className="text-xs text-red-400">{error}</p>}
+
+      {f.type === 'SLOW_INTERACTION' && <InteractionBreakdown ev={f.evidence ?? {}} />}
 
       {f.suggestions.length > 0 && (
         <section className="space-y-3">
