@@ -15,7 +15,10 @@ export const ChangePasswordPanel: React.FC = () => {
       method: 'POST',
       body: JSON.stringify({ currentPassword: current, newPassword: next }),
     }),
-    onSuccess: () => window.location.reload(),   // every session of this user was closed: back to the login page
+    onSuccess: () => {
+      // every session of this user was closed: the next authenticated call fails to refresh and App shows the login page
+      apiRequest('/auth/me').catch(() => { /* handled by the session-expired handler */ });
+    },
     onError: (e: unknown) => setError(e instanceof Error ? e.message : 'Could not change the password'),
   });
 

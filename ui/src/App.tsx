@@ -1,21 +1,27 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { initConfig, apiRequest, tryRefresh } from './api/client';
+import { initConfig, apiRequest, tryRefresh, setSessionExpiredHandler } from './api/client';
 import { useIncidentSocket, IncidentAlert } from './hooks/useIncidentSocket';
+import { LiveContext } from './hooks/useLive';
+import { TelemetryBadge } from './components/TelemetryBadge';
 import { TopologyGraph } from './components/TopologyGraph';
 import { IncidentDrawer } from './components/IncidentDrawer';
-import { TelemetryStudioModal } from './components/TelemetryStudioModal';
-import { ContainerLogsModal } from './components/ContainerLogsModal';
-import { ProjectsHubModal } from './components/ProjectsHubModal';
+const TelemetryStudioModal = lazy(() => import('./components/TelemetryStudioModal').then((m) => ({ default: m.TelemetryStudioModal })));
+const ContainerLogsModal = lazy(() => import('./components/ContainerLogsModal').then((m) => ({ default: m.ContainerLogsModal })));
+const ProjectsHubModal = lazy(() => import('./components/ProjectsHubModal').then((m) => ({ default: m.ProjectsHubModal })));
 import type { Project } from './lib/projects';
+import type { DependencyGraph, RouteMap } from './lib/studio';
 import { inScope, scopeFor } from './lib/scope';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
+import { useUi } from './components/ui/Toaster';
+import { HeaderButton } from './components/ui/HeaderButton';
+import { EmptyState, ErrorState, Skeleton } from './components/ui/States';
 import { LoginPage } from './pages/LoginPage';
 import { layoutGraph } from './lib/layout';
-import { Activity, Wifi, WifiOff, LogOut, UserCheck, Zap, Terminal, FolderGit2, Target, X, Bug, Plug, SlidersHorizontal, AlertTriangle } from 'lucide-react';
+import { Activity, Wifi, WifiOff, LogOut, UserCheck, Zap, Terminal, FolderGit2, Target, X, Bug, SlidersHorizontal, AlertTriangle, CheckCircle2, ChevronLeft, ChevronRight } from 'lucide-react';
 import { FindingsPanel } from './components/FindingsPanel';
 import { FindingDrawer } from './components/FindingDrawer';
-import { SettingsModal } from './components/SettingsModal';
+const SettingsModal = lazy(() => import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })));
 import { Finding, FINDINGS_KEY, fetchOpenFindings } from './lib/findings';
 
 interface AuthUser { username: string; role: string; bypass?: boolean; }
@@ -23,10 +29,8 @@ interface TopologyEdge { source: string; target: string; errorRate: number; erro
 
 interface TelemetryPrefill {
   projectName: string;
-  source: string;
-  target: string;
-  downstream?: string;
-  route?: string;
+  /** project name used to scope discovery (GET /topology/dependencies?project=...) */
+  scopeName: string;
 }
 
 export default function App() {
@@ -47,11 +51,43 @@ export default function App() {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [focusService, setFocusService] = useState<string | null>(null);
   const [resolvedIds, setResolvedIds] = useState<Set<string>>(new Set());
-
-  const { incidents: liveIncidents, connected } = useIncidentSocket(!!user, () => {
-    queryClient.invalidateQueries({ queryKey: FINDINGS_KEY });
-    queryClient.invalidateQueries({ queryKey: ['incidents'] });
+  const [incidentView, setIncidentView] = useState<'active' | 'resolved' | 'auto'>('active');
+  const [sidebarOpen, setSidebarOpen] = useState(() => {
+    try { return localStorage.getItem('orion.sidebar') !== 'closed'; } catch { return true; }
   });
+  useEffect(() => {
+    try { localStorage.setItem('orion.sidebar', sidebarOpen ? 'open' : 'closed'); } catch { /* storage blocked */ }
+  }, [sidebarOpen]);
+
+  const { toast } = useUi();
+  const { incidents: liveIncidents, connected, remediationSeq, resolvedIds: socketResolved } = useIncidentSocket(!!user, (kind) => {
+    // the server says WHAT changed; the browser refetches only that
+    if (kind === 'findings' || kind === 'autoresolved' || kind === 'remediation' || kind === 'resync') queryClient.invalidateQueries({ queryKey: FINDINGS_KEY });
+    if (kind === 'autoresolved') {
+      toast('info', 'Findings that stopped appearing were moved to Findings > Ignored (auto-ignored). They come back to Open if the problem returns.');
+    }
+    if (kind === 'projects' || kind === 'resync') {
+      ['projects', 'topology', 'topology-dependencies', 'topology-routes'].forEach((k) => queryClient.invalidateQueries({ queryKey: [k] }));
+    }
+    if (kind === 'incidents' || kind === 'remediation' || kind === 'resync') queryClient.invalidateQueries({ queryKey: ['incidents'] });
+    if (kind === 'topology' || kind === 'resync') queryClient.invalidateQueries({ queryKey: ['topology'] });
+    if (kind === 'system' || kind === 'resync') queryClient.invalidateQueries({ queryKey: ['system-status'] });
+    if (kind === 'topology') {   // spans are flowing: refresh the "last span" snapshot now and then, not on every event
+      const st = queryClient.getQueryState(['system-status']);
+      if (!st || Date.now() - st.dataUpdatedAt > 30_000) queryClient.invalidateQueries({ queryKey: ['system-status'] });
+    }
+  });
+  const liveValue = useMemo(() => ({ connected, remediationSeq }), [connected, remediationSeq]);
+
+  useEffect(() => {
+    // session lost (refresh failed): drop cached data and show the login page, no full reload
+    setSessionExpiredHandler(() => {
+      queryClient.clear();
+      setSelectedIncident(null); setSelectedFinding(null); setFocusService(null); setActiveProjectScope(null);
+      setUser(null);
+    });
+    return () => setSessionExpiredHandler(null);
+  }, [queryClient]);
 
   useEffect(() => {
     initConfig()
@@ -68,16 +104,22 @@ export default function App() {
       .finally(() => setCheckingAuth(false));
   }, []);
 
-  const { data: hydratedIncidents } = useQuery({
+  const { data: hydratedIncidents, isLoading: incidentsLoading, isError: incidentsError, refetch: refetchIncidents } = useQuery({
     queryKey: ['incidents'],
-    queryFn: () => apiRequest<IncidentAlert[]>('/incidents'),
+    queryFn: () => apiRequest<IncidentAlert[]>('/incidents?limit=200'),
     enabled: !!user,
     refetchInterval: connected ? false : 15_000,
   });
 
+  const { data: resolvedIncidents = [] } = useQuery({
+    queryKey: ['incidents', 'resolved'],
+    queryFn: () => apiRequest<IncidentAlert[]>('/incidents?status=RESOLVED&limit=200'),
+    enabled: !!user && incidentView !== 'active',
+  });
+
   const { data: runtimeConfig } = useQuery({
     queryKey: ['config'],
-    queryFn: () => apiRequest<{ appName: string; telemetryStudio?: boolean }>('/config'),
+    queryFn: () => apiRequest<{ appName: string; telemetryStudio?: boolean; otlpHttpPort?: string; otlpGrpcPort?: string }>('/config'),
     enabled: !!user,
   });
 
@@ -87,6 +129,13 @@ export default function App() {
     enabled: !!user,
   });
 
+  const { data: thresholds } = useQuery({
+    queryKey: ['thresholds'],
+    queryFn: () => apiRequest<Record<string, { errorRateThreshold: number; p99LatencyThresholdMs: number; windowSeconds: number }>>('/admin/thresholds'),
+    enabled: !!user,
+    staleTime: 60_000,
+  });
+
   const { data: topology } = useQuery({
     queryKey: ['topology'],
     queryFn: () => apiRequest<{
@@ -94,36 +143,86 @@ export default function App() {
       edges: TopologyEdge[];
       serviceStats?: Record<string, { calls: number; errorRate: number; p99Ms: number }>;
     }>('/topology'),
-    refetchInterval: 15_000,
+    refetchInterval: connected ? false : 15_000,   // pushed by the server; polling is only the fallback while the socket is down
     enabled: !!user,
   });
 
+  const studioProject = telemetryPrefill?.scopeName ?? activeProjectScope ?? '';
+  const studioQuery = studioProject ? `?project=${encodeURIComponent(studioProject)}` : '';
+
   const { data: knownRoutes = {} } = useQuery({
-    queryKey: ['topology-routes'],
-    queryFn: () => apiRequest<Record<string, string[]>>('/topology/routes'),
+    queryKey: ['topology-routes', studioProject],
+    queryFn: () => apiRequest<RouteMap>(`/topology/routes${studioQuery}`),
     enabled: !!user && isStudioOpen,   // only needed while the Studio is open
     staleTime: 30_000,
+  });
+
+  const { data: dependencyGraph } = useQuery({
+    queryKey: ['topology-dependencies', studioProject],
+    queryFn: () => apiRequest<DependencyGraph>(`/topology/dependencies${studioQuery}`),
+    enabled: !!user && isStudioOpen,
+    staleTime: 15_000,
   });
 
   const { data: openFindings = [] } = useQuery({
     queryKey: [...FINDINGS_KEY, 'open'],
     queryFn: fetchOpenFindings,
     enabled: !!user,
-    refetchInterval: 30_000,
+    refetchInterval: connected ? false : 30_000,
   });
 
-  const { data: systemStatus } = useQuery({
+  const { data: systemStatus, dataUpdatedAt: statusFetchedAt } = useQuery({
     queryKey: ['system-status'],
     queryFn: () => apiRequest<{ lastSpanAt: number | null; now: number; dependencies?: Record<string, boolean> }>('/system/status'),
     enabled: !!user,
-    refetchInterval: 10_000,
+    refetchInterval: connected ? false : 10_000,
   });
 
   const scopeServices = useMemo(() => scopeFor(activeProjectScope, projects), [activeProjectScope, projects]);
 
+  // stable references: the Studio runs effects on these, so a new array per render would loop
+  const studioServices = useMemo(() => [...new Set([
+    ...projects.filter((p) => !studioProject || p.name === studioProject).flatMap((p) => p.services),
+    ...(topology?.nodes ?? []),
+  ])], [projects, studioProject, topology]);
+  const studioEdges = useMemo(() => topology?.edges ?? [], [topology]);
+
   const scopedFindings = useMemo(
     () => openFindings.filter((f) => inScope(f.service, scopeServices)),
     [openFindings, scopeServices]);
+
+  const allIncidents = useMemo(() => {
+    const seen = new Set<string>();
+    const out: IncidentAlert[] = [];
+    const listed = new Set((hydratedIncidents ?? []).map((i) => i.incident_id));
+    // a pushed incident that the server no longer lists as OPEN was closed meanwhile (missed event): drop it.
+    // Brand-new ones get 2 minutes to reach the list (the index behind it is eventually consistent).
+    const stale = (i: IncidentAlert) => !!hydratedIncidents && !listed.has(i.incident_id) && Date.now() - Date.parse(i.created_at) > 120_000;
+    for (const i of [...liveIncidents.filter((x) => !stale(x)), ...(hydratedIncidents ?? [])]) {
+      if (seen.has(i.incident_id) || resolvedIds.has(i.incident_id) || socketResolved.has(i.incident_id)) continue;
+      seen.add(i.incident_id);
+      out.push(i);
+    }
+    return out;
+  }, [liveIncidents, hydratedIncidents, resolvedIds, socketResolved]);
+
+  // Scoped incidents based on selected project
+  const displayedIncidents = useMemo(
+    () => (scopeServices
+      ? allIncidents.filter((inc) =>
+          [inc.root_cause_service, inc.trigger_service, ...(inc.impacted_services ?? [])].some((s) => inScope(s, scopeServices)))
+      : allIncidents),
+    [allIncidents, scopeServices]);
+
+  const scopedResolved = useMemo(
+    () => (scopeServices
+      ? resolvedIncidents.filter((inc) =>
+          [inc.root_cause_service, inc.trigger_service, ...(inc.impacted_services ?? [])].some((s) => inScope(s, scopeServices)))
+      : resolvedIncidents),
+    [resolvedIncidents, scopeServices]);
+  const shownIncidents = incidentView === 'active' ? displayedIncidents
+    : incidentView === 'auto' ? scopedResolved.filter((i) => i.resolved_by === 'SYSTEM')
+    : scopedResolved.filter((i) => i.resolved_by !== 'SYSTEM');
 
   // ONE filter for the tab badge and the panel list, so the two can never disagree
   const findingsScope = useMemo(
@@ -136,7 +235,7 @@ export default function App() {
   // scoped topology: the project's services plus their direct neighbours (databases, brokers, other callers)
   const scoped = useMemo(() => {
     // services that only appear through logs/crashes still get a node (red when they have urgent findings)
-    const fromFindings = scopedFindings.filter((f) => f.source === 'INFRA').map((f) => f.service);
+    const fromFindings = scopedFindings.filter((f) => f.source === 'INFRA' && f.type !== 'CONFIG_ISSUE').map((f) => f.service);
     const nodes = [...new Set([...(topology?.nodes ?? []), ...fromFindings])];
     const edges = topology?.edges ?? [];
     if (!scopeServices) return { nodes, edges };
@@ -156,71 +255,87 @@ export default function App() {
     setActiveProjectScope((p) => (p && gone.has(p.toLowerCase()) ? null : p));
   };
 
+  /** Everything that belongs to the previous session. */
+  const resetView = () => {
+    setSelectedIncident(null); setSelectedFinding(null); setFocusService(null); setActiveProjectScope(null);
+    setResolvedIds(new Set());
+    setIsSettingsOpen(false); setIsStudioOpen(false); setIsLogsOpen(false); setIsProjectsOpen(false);
+  };
+
   const handleLogout = async () => {
     try {
       await apiRequest('/auth/logout', { method: 'POST' });
     } catch {
       // ignore
     } finally {
+      queryClient.clear();   // the next person to sign in must never see this user's cached data
+      resetView();
       setUser(null);
     }
   };
 
-  const flowEdges = useMemo(() => scoped.edges.map((e, idx) => ({
-    id: `e-${e.source}-${e.target}-${idx}`,
+  const handleLogin = (u: AuthUser) => {
+    queryClient.clear();
+    resetView();
+    setUser(u);
+  };
+
+  const flowEdges = useMemo(() => scoped.edges.map((e) => ({
+    id: `e-${e.source}->${e.target}`,     // stable: the poll order of the edges changes, the identity must not
     source: e.source,
     target: e.target,
     errorRate: e.errorRate,
-    animated: e.errorCount > 0,
   })), [scoped]);
 
+  // dagre depends only on the SHAPE of the graph. The counters change every poll; the layout must not.
+  const shapeKey = useMemo(
+    () => [...scoped.nodes].sort().join('\u0000') + '\u0001' + scoped.edges.map((e) => `${e.source}>${e.target}`).sort().join('\u0000'),
+    [scoped]);
+  const positions = useMemo(
+    () => layoutGraph(scoped.nodes, flowEdges),
+    [shapeKey]);   // eslint-disable-line react-hooks/exhaustive-deps
+
   const flowNodes = useMemo(() => {
-    const ids = scoped.nodes;
-    const pos = layoutGraph(ids, flowEdges);
     const stats = topology?.serviceStats ?? {};
-    return ids.map((name) => {
+    return scoped.nodes.map((name) => {
       const s = stats[name];
-      const label = s ? `${name}\n${s.p99Ms} ms p99 | ${(s.errorRate * 100).toFixed(1)}% err` : name;
-      return { id: name, data: { label }, position: pos[name] };
+      return {
+        id: name,
+        position: positions[name] ?? { x: 0, y: 0 },
+        data: { name, p99Ms: s?.p99Ms, errorRate: s?.errorRate },
+      };
     });
-  }, [topology, scoped, flowEdges]);
+  }, [topology, scoped, positions]);
 
   const severityByService = useMemo(() => {
     const rank: Record<string, number> = { LOW: 1, MEDIUM: 2, HIGH: 3, CRITICAL: 4 };
     const out: Record<string, string> = {};
     for (const f of scopedFindings) {
+      if (f.type === 'CONFIG_ISSUE') continue;   // a config warning is not a runtime failure: do not paint the node red
       if (!out[f.service] || rank[f.severity] > rank[out[f.service]]) out[f.service] = f.severity;
     }
     return out;
   }, [scopedFindings]);
 
   if (checkingAuth) return null;
-  if (!user) return <LoginPage onLoginSuccess={setUser} />;
+  if (!user) return <LoginPage onLoginSuccess={handleLogin} />;
 
   const canOperate = user.role !== 'ROLE_VIEWER';
   const isAdmin = user.role === 'ROLE_ADMIN';
-  const telemetryAgeSec = systemStatus?.lastSpanAt
-    ? Math.max(0, Math.round((systemStatus.now - systemStatus.lastSpanAt) / 1000))
-    : null;
   const urgentFindings = visibleFindings.filter((f) => f.severity === 'CRITICAL' || f.severity === 'HIGH').length;
   const downDeps = Object.entries(systemStatus?.dependencies ?? {}).filter(([, up]) => !up).map(([name]) => name);
 
-  const allIncidents = [...liveIncidents, ...(hydratedIncidents ?? [])]
-    .filter((v, i, arr) => arr.findIndex((x) => x.incident_id === v.incident_id) === i)
-    .filter((v) => !resolvedIds.has(v.incident_id));
 
-  // Scoped incidents based on selected project
-  const displayedIncidents = scopeServices
-    ? allIncidents.filter((inc) =>
-        [inc.root_cause_service, inc.trigger_service, ...(inc.impacted_services ?? [])].some((s) => inScope(s, scopeServices)))
-    : allIncidents;
 
   return (
+    <LiveContext.Provider value={liveValue}>
     <div className="flex h-screen w-screen bg-background text-gray-100 flex-col">
-      <header className="h-14 border-b border-border bg-surface px-6 flex items-center justify-between">
+      <header className="orion-glass relative z-20 h-14 shrink-0 border-b border-border px-6 flex items-center justify-between">
         <div className="flex items-center gap-3">
-          <Activity className="w-6 h-6 text-primary animate-pulse" />
-          <span className="font-bold text-lg tracking-wider">{runtimeConfig?.appName ?? 'ORION'}</span>
+          <span className="orion-logo"><Activity className="w-6 h-6 text-primary" /></span>
+          <span className="font-bold text-lg tracking-wider bg-linear-to-r from-white to-blue-300 bg-clip-text text-transparent">
+            {runtimeConfig?.appName ?? 'ORION'}
+          </span>
         </div>
 
         <div className="flex items-center gap-3 text-xs font-semibold">
@@ -239,53 +354,23 @@ export default function App() {
             </div>
           )}
 
-          <button
-            onClick={() => setIsSettingsOpen(true)}
-            className="flex items-center gap-1.5 bg-slate-800/60 border border-border hover:border-gray-400 text-gray-200 px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer"
-            title="Alert thresholds and remediation policy"
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-            <span>Settings</span>
-          </button>
+          <HeaderButton tone="neutral" icon={<SlidersHorizontal className="w-3.5 h-3.5" />} label="Settings"
+            title="Alert thresholds and remediation policy" onClick={() => setIsSettingsOpen(true)} />
 
-          {/* Projects Button */}
-          <button
-            onClick={() => { setHubTab(isAdmin && projects.length === 0 ? 'add' : 'projects'); setIsProjectsOpen(true); }}
-            className="flex items-center gap-1.5 bg-blue-950/40 border border-blue-500/40 hover:border-blue-500 text-blue-400 px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer shadow-sm hover:shadow-blue-900/20"
-            title="Projects Catalog & Repositories"
-          >
-            <FolderGit2 className="w-3.5 h-3.5 text-blue-400" />
-            <span>Projects &amp; Apps ({projects.length})</span>
-          </button>
+          <HeaderButton tone="blue" icon={<FolderGit2 className="w-3.5 h-3.5" />} label={`Projects & Apps (${projects.length})`}
+            title="Projects catalog and repositories"
+            onClick={() => { setHubTab(isAdmin && projects.length === 0 ? 'add' : 'projects'); setIsProjectsOpen(true); }} />
 
-          {/* Container Logs Button (operators and admins: the endpoint is role-protected) */}
           {canOperate && (
-            <button
-              onClick={() => {
-                setInitialLogFilter(activeProjectScope ?? undefined);
-                setIsLogsOpen(true);
-              }}
-              className="flex items-center gap-1.5 bg-emerald-950/40 border border-emerald-500/40 hover:border-emerald-500 text-emerald-400 px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer shadow-sm hover:shadow-emerald-900/20"
-              title="Inspect Live Container Flight Recorder Logs"
-            >
-              <Terminal className="w-3.5 h-3.5 text-emerald-400" />
-              <span>Container Logs</span>
-            </button>
+            <HeaderButton tone="emerald" icon={<Terminal className="w-3.5 h-3.5" />} label="Container Logs"
+              title="Read container logs"
+              onClick={() => { setInitialLogFilter(activeProjectScope ?? undefined); setIsLogsOpen(true); }} />
           )}
 
-          {/* Telemetry Studio Button */}
           {canOperate && runtimeConfig?.telemetryStudio !== false && (
-            <button
-              onClick={() => {
-                setTelemetryPrefill(null);
-                setIsStudioOpen(true);
-              }}
-              className="flex items-center gap-1.5 bg-primary/10 border border-primary/40 hover:border-primary text-primary px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer shadow-sm hover:shadow-primary/20"
-              title="Open Telemetry Traffic Studio"
-            >
-              <Zap className="w-3.5 h-3.5 animate-pulse text-amber-400" />
-              <span>Telemetry Studio</span>
-            </button>
+            <HeaderButton tone="primary" icon={<Zap className="w-3.5 h-3.5 text-amber-400" />} label="Telemetry Studio"
+              title="Open the Telemetry Traffic Studio"
+              onClick={() => { setTelemetryPrefill(null); setIsStudioOpen(true); }} />
           )}
 
           {downDeps.length > 0 && (
@@ -294,13 +379,7 @@ export default function App() {
               <AlertTriangle className="w-3.5 h-3.5" /> {downDeps.join(', ').toUpperCase()} DOWN
             </span>
           )}
-          <span
-            className={`flex items-center gap-1.5 ${telemetryAgeSec == null ? 'text-gray-500' : telemetryAgeSec < 60 ? 'text-emerald-400' : 'text-amber-400'}`}
-            title="Time since the last span reached ORION"
-          >
-            <Activity className="w-3.5 h-3.5" />
-            {telemetryAgeSec == null ? 'NO TELEMETRY YET' : telemetryAgeSec < 60 ? 'TELEMETRY FLOWING' : `NO DATA ${Math.floor(telemetryAgeSec / 60)}m`}
-          </span>
+          <TelemetryBadge lastSpanAt={systemStatus?.lastSpanAt ?? null} serverNow={systemStatus?.now ?? 0} fetchedAt={statusFetchedAt} />
           <span className="flex items-center gap-1.5 text-gray-300">
             {connected ? <Wifi className="w-4 h-4 text-emerald-400" /> : <WifiOff className="w-4 h-4 text-red-400" />}
             {connected ? 'LIVE FEED ACTIVE' : 'DISCONNECTED'}
@@ -324,12 +403,16 @@ export default function App() {
       </header>
 
       <div className="flex flex-1 overflow-hidden">
-        <div className="flex-1 p-4">
+        <div className="flex-1 min-w-0 p-2">
           <ErrorBoundary fallback={<div className="h-full flex items-center justify-center text-muted-foreground text-sm">Failed to render service mesh topology graph. Check network logs.</div>}>
             <TopologyGraph
+              key={activeProjectScope ?? 'all'}   // re-fit the view when the project scope changes
+              httpPort={runtimeConfig?.otlpHttpPort}
+              grpcPort={runtimeConfig?.otlpGrpcPort}
               nodes={flowNodes}
               edges={flowEdges}
               severity={severityByService}
+              thresholds={thresholds}
               onNodeClick={(id) => {
                 const alert = displayedIncidents.find((i) => i.root_cause_service === id);
                 if (alert) {
@@ -345,7 +428,21 @@ export default function App() {
           </ErrorBoundary>
         </div>
 
-        <aside className="w-84 border-l border-border bg-surface p-4 overflow-y-auto">
+        <div className="relative flex shrink-0">
+          <button
+            type="button"
+            onClick={() => setSidebarOpen((o) => !o)}
+            title={sidebarOpen ? 'Hide the side panel' : 'Show incidents and findings'}
+            aria-label={sidebarOpen ? 'Hide side panel' : 'Show side panel'}
+            className="orion-sidebar-toggle"
+          >
+            {sidebarOpen ? <ChevronRight className="w-3.5 h-3.5" /> : <ChevronLeft className="w-3.5 h-3.5" />}
+            {!sidebarOpen && urgentFindings + displayedIncidents.length > 0 && (
+              <span className="orion-sidebar-toggle__badge">{urgentFindings + displayedIncidents.length}</span>
+            )}
+          </button>
+          <aside className={`bg-surface overflow-hidden transition-[width] duration-300 ease-out ${sidebarOpen ? 'w-84 border-l border-border' : 'w-0'}`}>
+            <div className="h-full min-h-0 w-84 overflow-y-auto p-4">
           {focusService && (
             <div className="mb-2 flex items-center justify-between text-[11px] font-mono bg-primary/15 border border-primary/40 text-primary px-2 py-1 rounded">
               <span>Service: <strong>{focusService}</strong></span>
@@ -373,6 +470,7 @@ export default function App() {
               enabled={!!user}
               scope={findingsScope}
               prefixMatch={!focusService}
+              canOperate={canOperate}
               focusLabel={focusService}
               totalInProject={scopedFindings.length}
               onShowAll={() => setFocusService(null)}
@@ -380,19 +478,38 @@ export default function App() {
             />
           ) : (
             <div className="space-y-3">
-              {displayedIncidents.length === 0 ? (
-                <div className="p-4 border border-dashed border-border rounded-lg text-center space-y-1 text-gray-400 text-xs">
-                  <p className="font-semibold text-gray-300">
-                    {activeProjectScope ? `No active anomalies detected for '${activeProjectScope}'.` : 'No active anomalies detected.'}
-                  </p>
-                  <p className="text-[10px] text-gray-500">Service mesh is operating within SLA thresholds.</p>
-                </div>
+              <div className="flex gap-1 text-[11px] font-mono">
+                {(['active', 'resolved', 'auto'] as const).map((v) => (
+                  <button key={v} type="button" onClick={() => setIncidentView(v)}
+                    className={`px-2 py-0.5 rounded cursor-pointer ${incidentView === v ? 'bg-primary text-white font-bold' : 'bg-background border border-border text-gray-400 hover:text-white'}`}>
+                    {v === 'active' ? 'Active' : v === 'resolved' ? 'Resolved' : 'Auto-closed'}
+                  </button>
+                ))}
+              </div>
+              {incidentView === 'active' && displayedIncidents.length === 0 && incidentsLoading ? (
+                <Skeleton rows={3} label="Loading incidents" />
+              ) : incidentView === 'active' && displayedIncidents.length === 0 && incidentsError ? (
+                <ErrorState message="Could not load incidents. Anything shown here may be out of date." onRetry={() => refetchIncidents()} />
+              ) : shownIncidents.length === 0 ? (
+                <EmptyState
+                  icon={<CheckCircle2 className="w-6 h-6 text-emerald-400" />}
+                  title={incidentView === 'resolved'
+                    ? 'No incidents resolved by a person.'
+                    : incidentView === 'auto'
+                      ? 'No auto-closed incidents.'
+                      : activeProjectScope ? `No active anomalies detected for '${activeProjectScope}'.` : 'No active anomalies detected.'}
+                  hint={incidentView === 'auto'
+                    ? 'Incidents whose services stopped breaching thresholds close themselves and stay here.'
+                    : incidentView === 'resolved'
+                      ? 'Incidents you resolved stay here.'
+                      : 'Service mesh is operating within SLA thresholds.'}
+                />
               ) : (
-                displayedIncidents.map((alert) => (
+                shownIncidents.map((alert) => (
                   <div
                     key={alert.incident_id}
                     onClick={() => { setSelectedFinding(null); setSelectedIncident(alert); }}
-                    className="p-3 bg-background border border-danger/40 hover:border-danger rounded-md cursor-pointer transition shadow-sm hover:shadow-red-900/20"
+                    className="orion-rise orion-lift p-3 bg-background border border-danger/40 hover:border-danger rounded-md cursor-pointer shadow-sm"
                   >
                     <div className="flex justify-between items-center">
                       <span className="font-bold text-xs text-danger">{alert.root_cause_service}</span>
@@ -401,14 +518,18 @@ export default function App() {
                     <p className="text-xs text-gray-300 mt-1 line-clamp-2">{alert.summary}</p>
                     <div className="mt-2 text-[10px] text-gray-500 font-mono flex justify-between">
                       <span>{alert.incident_id}</span>
-                      <span className="text-amber-400 font-semibold">{alert.status ?? 'OPEN'}</span>
+                      <span className={`font-semibold ${alert.resolved_by === 'SYSTEM' ? 'text-sky-400' : alert.status === 'RESOLVED' ? 'text-emerald-400' : 'text-amber-400'}`}>
+                        {alert.resolved_by === 'SYSTEM' ? 'AUTO-CLOSED' : (alert.status ?? 'OPEN')}
+                      </span>
                     </div>
                   </div>
                 ))
               )}
             </div>
           )}
-        </aside>
+            </div>
+          </aside>
+        </div>
       </div>
 
       <IncidentDrawer
@@ -428,25 +549,20 @@ export default function App() {
         isAdmin={isAdmin}
       />
 
+      <Suspense fallback={null}>
       <SettingsModal isOpen={isSettingsOpen} onClose={() => setIsSettingsOpen(false)} isAdmin={isAdmin} canOperate={canOperate} services={topology?.nodes ?? []} />
 
       <TelemetryStudioModal
         isOpen={isStudioOpen}
-        topologyEdges={topology?.edges ?? []}
+        topologyEdges={studioEdges}
+        dependencyGraph={dependencyGraph}
         knownRoutes={knownRoutes}
-        knownServices={[...new Set([
-          ...projects.filter((p) => !activeProjectScope || p.name === activeProjectScope).flatMap((p) => p.services),
-          ...(topology?.nodes ?? []),
-        ])]}
+        knownServices={studioServices}
         onClose={() => {
           setIsStudioOpen(false);
           setTelemetryPrefill(null);
         }}
-        initialSourceService={telemetryPrefill?.source}
-        initialTargetService={telemetryPrefill?.target}
-        initialDownstreamService={telemetryPrefill?.downstream}
-        initialRoute={telemetryPrefill?.route}
-        initialProjectName={telemetryPrefill?.projectName}
+        initialProjectName={telemetryPrefill?.projectName ?? activeProjectScope ?? undefined}
         onTracesInjected={() => {
           queryClient.invalidateQueries({ queryKey: ['topology'] });
           queryClient.invalidateQueries({ queryKey: ['incidents'] });
@@ -473,18 +589,14 @@ export default function App() {
         onScopeDashboard={setActiveProjectScope}
         onInspectLogs={(name) => { setInitialLogFilter(name); setIsLogsOpen(true); }}
         onLaunchTelemetry={(proj) => {
-          const svcs = proj.services || [];
-          setTelemetryPrefill({
-            projectName: proj.displayName || proj.name,
-            source: svcs[0] || `${proj.name}-gateway`,
-            target: svcs[1] || `${proj.name}-backend`,
-            downstream: svcs.length > 2 ? svcs[2] : undefined,
-            route: `/${proj.name}/api/v1/workload`,
-          });
+          // no invented names or routes: the Studio picks them from what ORION discovered for this project
+          setTelemetryPrefill({ projectName: proj.displayName || proj.name, scopeName: proj.name });
           setIsStudioOpen(true);
         }}
         onForgotten={handleForgotten}
       />
+      </Suspense>
     </div>
+    </LiveContext.Provider>
   );
 }
