@@ -4,6 +4,7 @@ import { IncidentAlert } from '../hooks/useIncidentSocket';
 import { apiRequest } from '../api/client';
 import { AlertCircle, Play, CheckCircle, X, Check } from 'lucide-react';
 import { IncidentTimeline } from './IncidentTimeline';
+import { useEscape } from '../hooks/useEscape';
 import { Finding, FINDINGS_KEY, SEVERITY_STYLE, TYPE_META, fetchOpenFindings } from '../lib/findings';
 
 interface IncidentDrawerProps {
@@ -27,6 +28,7 @@ export const IncidentDrawer: React.FC<IncidentDrawerProps> = ({ incident, onClos
     enabled: !!incident,
   });
 
+  useEscape(!!incident, onClose);
   if (!incident) return null;
 
   // an external root cause has no findings of its own: the failing code lives in the services that call it
@@ -58,10 +60,11 @@ export const IncidentDrawer: React.FC<IncidentDrawerProps> = ({ incident, onClos
     }
   };
 
-  const remediable = canRemediate && incident.recommended_action?.action !== 'NO_ACTION';
+  const isResolved = incident.status === 'RESOLVED';
+  const remediable = canRemediate && !isResolved && incident.recommended_action?.action !== 'NO_ACTION';
 
   return (
-    <div className="fixed right-0 top-0 h-full w-96 bg-surface border-l border-border p-6 shadow-2xl z-50 overflow-y-auto">
+    <div className="orion-slide-in fixed right-0 top-0 h-full w-96 bg-surface border-l border-border p-6 shadow-2xl z-50 overflow-y-auto">
       <div className="flex justify-between items-center mb-6">
         <h2 className="text-xl font-bold flex items-center gap-2 text-danger">
           <AlertCircle className="w-6 h-6" /> Incident Details
@@ -117,7 +120,7 @@ export const IncidentDrawer: React.FC<IncidentDrawerProps> = ({ incident, onClos
           </p>
         )}
 
-        {canRemediate && (
+        {canRemediate && !isResolved && (
           <div>
             <button onClick={handleResolve}
               className="w-full py-2 border border-emerald-700 text-emerald-300 hover:bg-emerald-950/40 text-sm font-semibold rounded-md flex items-center justify-center gap-2 cursor-pointer">

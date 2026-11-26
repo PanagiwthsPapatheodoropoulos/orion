@@ -1,6 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { apiRequest } from '../api/client';
 import { AlertTriangle, ShieldCheck, ShieldAlert, ArrowRight } from 'lucide-react';
+import { Skeleton } from './ui/States';
+import { useLive } from '../hooks/useLive';
 
 interface LedgerEntry {
   seq: number;
@@ -46,6 +48,8 @@ export const IncidentTimeline: React.FC<IncidentTimelineProps> = ({ incidentId, 
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const settled = useRef(false);   // last ledger state is final: refresh slowly
+  const { connected, remediationSeq } = useLive();
 
   const fetchTimeline = async (silent = false) => {
     try {
@@ -56,6 +60,8 @@ export const IncidentTimeline: React.FC<IncidentTimelineProps> = ({ incidentId, 
       ]);
       setData(tRes);
       setActions(aRes);
+      const last = tRes.entries[tRes.entries.length - 1];
+      settled.current = !last || ['EXECUTED', 'FAILED', 'REJECTED', 'BLOCKED', 'SUPERSEDED'].includes(last.toState);
       setError(null);
     } catch (err: any) {
       if (!silent) setError(err?.message ?? 'Failed to load remediation ledger');   // a failed background refresh keeps what is on screen
@@ -64,12 +70,17 @@ export const IncidentTimeline: React.FC<IncidentTimelineProps> = ({ incidentId, 
     }
   };
 
+  useEffect(() => { fetchTimeline(); }, [incidentId]);
+
+  // approvals from another tab and the executor's result callback arrive as REMEDIATION_EVENT: refetch only then
+  useEffect(() => { if (remediationSeq > 0) fetchTimeline(true); }, [remediationSeq]);
+
+  // polling is only the fallback while the socket is down
   useEffect(() => {
-    fetchTimeline();
-    // keep the ledger live: approvals from another tab and the executor's result callback show up without reopening
+    if (connected) return;
     const t = setInterval(() => { if (!document.hidden) fetchTimeline(true); }, 5000);
     return () => clearInterval(t);
-  }, [incidentId]);
+  }, [connected, incidentId]);
 
   const handleApprove = async (actionId: string) => {
     try {
@@ -101,7 +112,7 @@ export const IncidentTimeline: React.FC<IncidentTimelineProps> = ({ incidentId, 
   };
 
   if (loading) {
-    return <div className="text-xs text-gray-400 py-3">Loading remediation audit ledger...</div>;
+    return <div className="mt-4"><Skeleton rows={2} height="h-12" label="Loading remediation ledger" /></div>;
   }
 
   if (error || !data) {
