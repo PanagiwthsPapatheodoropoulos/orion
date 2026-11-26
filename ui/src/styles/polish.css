@@ -1,0 +1,149 @@
+/* ORION polish layer. Plain CSS: independent of the Tailwind theme. Only transform/opacity are animated on big surfaces. */
+:root {
+  --orion-ease: cubic-bezier(.2, .8, .2, 1);
+  --orion-ok: #10b981;
+  --orion-warn: #f59e0b;
+  --orion-bad: #ef4444;
+  --orion-idle: #64748b;
+}
+
+@keyframes orion-fade { from { opacity: 0 } to { opacity: 1 } }
+@keyframes orion-pop { from { opacity: 0; transform: translateY(8px) scale(.985) } to { opacity: 1; transform: none } }
+@keyframes orion-slide-in { from { opacity: 0; transform: translateX(24px) } to { opacity: 1; transform: none } }
+@keyframes orion-rise { from { opacity: 0; transform: translateY(6px) } to { opacity: 1; transform: none } }
+@keyframes orion-shimmer { to { background-position: -200% 0 } }
+@keyframes orion-ring { 0% { transform: scale(1); opacity: .7 } 100% { transform: scale(2.8); opacity: 0 } }
+@keyframes orion-drift { to { transform: translate3d(8vmax, 6vmax, 0) scale(1.15) } }
+@keyframes orion-sweep { to { background-position: -200% 0 } }
+@keyframes orion-flow { to { stroke-dashoffset: -22 } }
+
+.orion-fade { animation: orion-fade .18s var(--orion-ease) both }
+.orion-pop { animation: orion-pop .22s var(--orion-ease) both }
+.orion-slide-in { animation: orion-slide-in .25s var(--orion-ease) both }
+.orion-rise { animation: orion-rise .25s var(--orion-ease) both }
+
+.orion-lift { transition: transform .15s var(--orion-ease), box-shadow .15s var(--orion-ease), border-color .15s }
+.orion-lift:hover { transform: translateY(-1px); box-shadow: 0 8px 20px -10px rgba(0, 0, 0, .8) }
+
+.orion-glow { transition: box-shadow .2s var(--orion-ease), border-color .15s, background-color .15s }
+.orion-glow:hover { box-shadow: 0 0 0 1px rgba(96, 165, 250, .35), 0 6px 18px -6px rgba(59, 130, 246, .55) }
+
+/* header: flat colour (no backdrop blur, it repaints the whole window) + a slow light sweep on its bottom edge */
+.orion-glass { background: #0f172a }
+.orion-glass::after {
+  content: ''; position: absolute; left: 0; right: 0; bottom: -1px; height: 1px; pointer-events: none;
+  background: linear-gradient(90deg, transparent, rgba(96, 165, 250, .8), transparent);
+  background-size: 200% 100%;
+  animation: orion-sweep 7s linear infinite;
+}
+
+.orion-logo { position: relative; display: inline-flex }
+.orion-logo::after {
+  content: ''; position: absolute; inset: 3px; border-radius: 50%; pointer-events: none;
+  border: 1px solid rgba(96, 165, 250, .8);
+  animation: orion-ring 2.6s ease-out infinite;
+}
+
+.orion-skeleton {
+  border-radius: .5rem;
+  background: linear-gradient(90deg, rgba(148, 163, 184, .08) 25%, rgba(148, 163, 184, .2) 37%, rgba(148, 163, 184, .08) 63%);
+  background-size: 200% 100%;
+  animation: orion-shimmer 1.4s linear infinite;
+}
+
+/* login backdrop: two drifting colour fields (compositor only) */
+.orion-aurora { position: relative; overflow: hidden }
+.orion-aurora::before, .orion-aurora::after {
+  content: ''; position: absolute; width: 60vmax; height: 60vmax; border-radius: 50%;
+  opacity: .32; pointer-events: none; will-change: transform;
+}
+.orion-aurora::before { left: -20vmax; top: -25vmax; background: radial-gradient(circle, #2563eb, transparent 65%); animation: orion-drift 22s ease-in-out infinite alternate }
+.orion-aurora::after { right: -25vmax; bottom: -30vmax; background: radial-gradient(circle, #7c3aed, transparent 65%); animation: orion-drift 28s ease-in-out infinite alternate-reverse }
+.orion-aurora > * { position: relative; z-index: 1 }
+
+/* topology canvas */
+.orion-canvas::after {
+  content: ''; position: absolute; inset: 0; z-index: 4; pointer-events: none;
+  background: radial-gradient(ellipse at center, transparent 55%, rgba(2, 6, 23, .6) 100%);
+}
+.react-flow__panel { z-index: 6 }
+.react-flow__edge-path { transition: stroke .3s, stroke-width .3s }
+.react-flow__edge.animated .react-flow__edge-path { stroke-dasharray: 6 5; animation: orion-flow .9s linear infinite }
+
+.orion-chip {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px;
+  font: 600 10px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; color: #cbd5e1;
+  background: rgba(15, 23, 42, .88); border: 1px solid #1e293b;
+}
+.orion-chip--bad { color: #fecaca; border-color: rgba(239, 68, 68, .55); background: rgba(127, 29, 29, .45) }
+.orion-chip--warn { color: #fde68a; border-color: rgba(245, 158, 11, .5); background: rgba(120, 53, 15, .4) }
+.orion-chip i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--dot, #64748b) }
+
+/* compact service node (replaces the big default boxes) */
+.orion-svc {
+  --c: #475569; --g: rgba(71, 85, 105, 0);
+  position: relative; display: flex; align-items: center; gap: 9px;
+  width: 176px; height: 42px; padding: 0 10px; border-radius: 12px; cursor: pointer;
+  color: #e2e8f0; border: 1px solid var(--c);
+  background: linear-gradient(180deg, rgba(30, 41, 59, .96), rgba(15, 23, 42, .96));
+  box-shadow: 0 0 14px var(--g), 0 4px 8px -4px rgba(0, 0, 0, .6);
+  transition: transform .15s var(--orion-ease), box-shadow .2s, border-color .2s;
+}
+.orion-svc:hover { transform: translateY(-1px) scale(1.03) }
+.orion-svc[data-selected] { outline: 2px solid rgba(96, 165, 250, .85); outline-offset: 2px }
+.orion-svc[data-level="1"] { --c: #10b981; --g: rgba(16, 185, 129, .22) }
+.orion-svc[data-level="2"] { --c: #f59e0b; --g: rgba(245, 158, 11, .32) }
+.orion-svc[data-level="3"] { --c: #ef4444; --g: rgba(239, 68, 68, .5) }
+.orion-svc__dot { position: relative; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--c) }
+.orion-svc[data-level="2"] .orion-svc__dot::after, .orion-svc[data-level="3"] .orion-svc__dot::after {
+  content: ''; position: absolute; inset: 0; border-radius: 50%; background: var(--c);
+  animation: orion-ring 1.8s ease-out infinite;
+}
+.orion-svc__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 700 11.5px/1.25 ui-monospace, SFMono-Regular, Menlo, monospace }
+.orion-svc__meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 500 9.5px/1.25 ui-monospace, SFMono-Regular, Menlo, monospace; color: #94a3b8 }
+.orion-svc__icon { flex: none; width: 14px; height: 14px; color: #64748b }
+.react-flow__handle.orion-handle { opacity: 0; width: 2px; height: 2px; min-width: 0; min-height: 0; border: 0 }
+
+/* collapsible side panel handle */
+.orion-sidebar-toggle {
+  position: absolute; left: -12px; top: 14px; z-index: 30; width: 24px; height: 24px;
+  display: flex; align-items: center; justify-content: center; border-radius: 50%; cursor: pointer;
+  color: #cbd5e1; background: #0f172a; border: 1px solid #334155;
+  transition: transform .15s var(--orion-ease), box-shadow .2s, color .15s;
+}
+.orion-sidebar-toggle:hover { color: #fff; transform: scale(1.12); box-shadow: 0 0 0 1px rgba(96, 165, 250, .5), 0 4px 14px rgba(0, 0, 0, .6) }
+.orion-sidebar-toggle__badge {
+  position: absolute; top: -7px; left: -9px; min-width: 16px; padding: 0 4px; border-radius: 999px;
+  font: 700 9px/16px ui-monospace, monospace; text-align: center; color: #fff; background: #dc2626;
+}
+
+.react-flow__controls {
+  border-radius: 8px !important;
+  overflow: hidden;
+  border: 1px solid #334155 !important;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5) !important;
+  background: #0f172a !important;
+}
+.react-flow__controls-button {
+  background: #0f172a !important;
+  border: none !important;
+  border-bottom: 1px solid #1e293b !important;
+  color: #94a3b8 !important;
+  fill: #94a3b8 !important;
+  transition: background-color 0.15s, color 0.15s;
+}
+.react-flow__controls-button:last-child { border-bottom: none !important }
+.react-flow__controls-button:hover { background: #1e293b !important; color: #f1f5f9 !important; fill: #f1f5f9 !important }
+.react-flow__controls-button svg { fill: currentColor !important }
+.react-flow__controls-button:disabled { opacity: 0.35 !important; background: #0f172a !important }
+
+* { scrollbar-width: thin; scrollbar-color: #334155 transparent }
+::-webkit-scrollbar { width: 8px; height: 8px }
+::-webkit-scrollbar-thumb { background: #334155; border-radius: 8px }
+::-webkit-scrollbar-thumb:hover { background: #475569 }
+
+:focus-visible { outline: 2px solid rgba(96, 165, 250, .85); outline-offset: 2px; border-radius: 4px }
+
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important }
+}

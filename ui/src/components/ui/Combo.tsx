@@ -37,7 +37,7 @@ export const Combo: React.FC<Props> = ({ value, onChange, options, placeholder, 
         placeholder={placeholder}
         onChange={(e) => { onChange(e.target.value); setOpen(true); }}
         onFocus={() => setOpen(true)}
-        onKeyDown={(e) => { if (e.key === 'Escape') setOpen(false); }}
+        onKeyDown={(e) => { if (e.key === 'Escape' && open) { e.stopPropagation(); setOpen(false); } }}
         className="w-full bg-surface border border-border rounded px-2.5 py-1.5 pr-7 text-xs text-white font-mono focus:border-primary focus:outline-hidden transition"
       />
       <button
