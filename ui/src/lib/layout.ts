@@ -1,14 +1,14 @@
 import dagre from "@dagrejs/dagre";
 
-const NODE_W = 160;
-const NODE_H = 44;
+const NODE_W = 176;   // must match .orion-svc in polish.css
+const NODE_H = 42;
 
 export function layoutGraph(
   nodeIds: string[],
   edges: { source: string; target: string }[],
 ) {
   const g = new dagre.graphlib.Graph();
-  g.setGraph({ rankdir: "LR", nodesep: 40, ranksep: 90 });
+  g.setGraph({ rankdir: "LR", nodesep: 18, ranksep: 56, marginx: 10, marginy: 10 });
   g.setDefaultEdgeLabel(() => ({}));
   nodeIds.forEach((id) => g.setNode(id, { width: NODE_W, height: NODE_H }));
   const known = new Set(nodeIds);

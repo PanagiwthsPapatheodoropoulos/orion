@@ -11,6 +11,20 @@ export default defineConfig(({ mode }) => {
   const api = env.VITE_API_TARGET || "http://localhost:8080";
   return {
     plugins: [react(), tailwindcss()],
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (id.includes("@xyflow") || id.includes("@dagrejs") || id.includes("dagre")) {
+              return "flow";
+            }
+            if (id.includes("node_modules")) {
+              return "vendor";
+            }
+          },
+        },
+      },
+    },
     server: {
       port: Number(env.VITE_DEV_PORT || 3000),
       host: true,

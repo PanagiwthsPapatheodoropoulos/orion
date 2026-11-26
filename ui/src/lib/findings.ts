@@ -6,7 +6,10 @@ export type FindingType =
   | 'N_PLUS_ONE' | 'SLOW_QUERY' | 'SLOW_ENDPOINT' | 'SEQUENTIAL_CALLS' | 'RETRY_STORM'
   | 'SILENT_EXCEPTION' | 'SILENT_FAILURE' | 'ERROR_ORIGIN'
   | 'TIMEOUT' | 'UNBOUNDED_QUERY'
-  | 'MEMORY_PRESSURE' | 'OOM_KILLED' | 'CRASH_LOOP' | 'UNHEALTHY_CONTAINER' | 'LOG_ERROR';
+  | 'CONNECTION_ERROR'
+  | 'MEMORY_PRESSURE' | 'CPU_THROTTLING' | 'OOM_KILLED' | 'CRASH_LOOP' | 'UNHEALTHY_CONTAINER' | 'LOG_ERROR'
+  | 'DEPENDENCY_DOWN' | 'CONFIG_ISSUE' | 'DEPENDENCY_VULNERABILITY'
+  | 'FRONTEND_ERROR' | 'SLOW_INTERACTION' | 'CLIENT_STORM' | 'WEB_VITALS' | 'STORAGE_SECRET';
 
 export interface FixSuggestion {
   id: string;
@@ -46,6 +49,9 @@ export interface Finding {
 
 export const FINDINGS_KEY = ['findings'] as const;
 
+/** Container-level findings: they describe a moment, not code, so they can be closed in bulk. */
+export const RUNTIME_TYPES: FindingType[] = ['CRASH_LOOP', 'UNHEALTHY_CONTAINER', 'OOM_KILLED', 'LOG_ERROR', 'MEMORY_PRESSURE', 'CPU_THROTTLING', 'DEPENDENCY_DOWN'];
+
 export interface SourceSnippet {
   file: string;
   startLine: number;
@@ -53,7 +59,10 @@ export interface SourceSnippet {
   focusLine: number;
   language: string;
   code: string;
-  match: 'exact' | 'heuristic';
+  match: 'exact' | 'traced' | 'heuristic' | 'config';
+  why?: string | null;
+  callPath?: string[] | null;
+  loopLine?: number;
 }
 
 export interface SourceContext {
@@ -61,12 +70,20 @@ export interface SourceContext {
   project: string | null;
   note: string;
   snippets: SourceSnippet[];
+  deterministicAvailable?: boolean;
 }
 
 export interface FileEdit {
   path: string;
   oldText: string | null;
   newText: string;
+}
+
+export interface PatchVerification {
+  verdict: 'CONFIRMED' | 'UNSURE' | 'REJECTED' | 'UNVERIFIED';
+  confidence: number;
+  notes: string[];
+  filesChecked: string[];
 }
 
 export interface PatchProposal {
@@ -79,6 +96,8 @@ export interface PatchProposal {
   edits: FileEdit[];
   warnings: string[];
   createdAt: string;
+  suggestionOnly?: boolean;
+  verification?: PatchVerification | null;
 }
 
 export interface ApplyResult {
@@ -91,12 +110,28 @@ export interface ApplyResult {
 export interface FixConfig {
   aiEnabled: boolean;
   applyEnabled: boolean;
+  aiProvider?: string;
+  aiModel?: string;
+  aiVerify?: boolean;
 }
 
-export const fetchOpenFindings = () =>
-  apiRequest<Finding[]>('/findings?status=OPEN&status=ACKNOWLEDGED&limit=200');
+export type FindingView = 'open' | 'resolved' | 'ignored';
 
-export const TYPE_META: Record<FindingType, { label: string; category: 'performance' | 'silent' | 'infra' }> = {
+export const VIEWS: { id: FindingView; label: string; statuses: FindingStatus[] }[] = [
+  { id: 'open', label: 'Open', statuses: ['OPEN', 'ACKNOWLEDGED'] },
+  { id: 'resolved', label: 'Resolved', statuses: ['RESOLVED'] },
+  { id: 'ignored', label: 'Ignored', statuses: ['IGNORED', 'AUTO_RESOLVED'] },   // what you ignored + what stopped appearing: nothing is lost
+];
+
+export const statusLabel = (s: FindingStatus): string =>
+  s === 'AUTO_RESOLVED' ? 'auto-ignored' : s.toLowerCase().replace('_', ' ');
+
+export const fetchFindings = (view: FindingView) =>
+  apiRequest<Finding[]>(`/findings?${VIEWS.find((v) => v.id === view)!.statuses.map((s) => `status=${s}`).join('&')}&limit=200`);
+
+export const fetchOpenFindings = () => fetchFindings('open');
+
+export const TYPE_META: Record<FindingType, { label: string; category: 'performance' | 'silent' | 'infra' | 'deps' | 'frontend' }> = {
   N_PLUS_ONE: { label: 'N+1 queries', category: 'performance' },
   SLOW_QUERY: { label: 'Slow query', category: 'performance' },
   SLOW_ENDPOINT: { label: 'Slow endpoint', category: 'performance' },
@@ -108,10 +143,20 @@ export const TYPE_META: Record<FindingType, { label: string; category: 'performa
   TIMEOUT: { label: 'Timeout', category: 'performance' },
   UNBOUNDED_QUERY: { label: 'Unbounded query', category: 'performance' },
   MEMORY_PRESSURE: { label: 'Memory pressure', category: 'infra' },
+  CPU_THROTTLING: { label: 'CPU throttling', category: 'infra' },
   OOM_KILLED: { label: 'OOM killed', category: 'infra' },
   CRASH_LOOP: { label: 'Crash loop', category: 'infra' },
   UNHEALTHY_CONTAINER: { label: 'Unhealthy container', category: 'infra' },
   LOG_ERROR: { label: 'Log error', category: 'silent' },
+  CONNECTION_ERROR: { label: 'Connection error', category: 'infra' },
+  DEPENDENCY_DOWN: { label: 'Dependency down', category: 'infra' },
+  CONFIG_ISSUE: { label: 'Config issue', category: 'infra' },
+  DEPENDENCY_VULNERABILITY: { label: 'Vulnerable dependency', category: 'deps' },
+  FRONTEND_ERROR: { label: 'Browser error', category: 'frontend' },
+  SLOW_INTERACTION: { label: 'Slow user action', category: 'frontend' },
+  CLIENT_STORM: { label: 'Request storm', category: 'frontend' },
+  WEB_VITALS: { label: 'Web vitals', category: 'frontend' },
+  STORAGE_SECRET: { label: 'Secret in browser storage', category: 'frontend' },
 };
 
 export const SEVERITY_STYLE: Record<FindingSeverity, string> = {
@@ -119,6 +164,13 @@ export const SEVERITY_STYLE: Record<FindingSeverity, string> = {
   HIGH: 'bg-orange-950 text-orange-300 border-orange-700',
   MEDIUM: 'bg-amber-950 text-amber-300 border-amber-700',
   LOW: 'bg-slate-800 text-slate-300 border-slate-600',
+};
+
+export const SEVERITY_ACCENT: Record<FindingSeverity, string> = {
+  CRITICAL: 'border-l-red-500',
+  HIGH: 'border-l-orange-500',
+  MEDIUM: 'border-l-amber-500',
+  LOW: 'border-l-slate-500',
 };
 
 export function timeAgo(iso: string): string {
@@ -143,8 +195,10 @@ export function buildFixBrief(f: Finding, ctx?: SourceContext): string {
   ];
   if (ctx && ctx.snippets.length > 0) {
     lines.push(`## Code ORION located (${ctx.note})`);
+    const cp = ctx.snippets[0]?.callPath ?? [];
+    if (cp.length > 1) lines.push('Request path: ' + cp.join(' -> '), '');
     for (const s of ctx.snippets) {
-      lines.push(`${s.file}:${s.focusLine} (${s.match})`, '', `${fence}${s.language}`, s.code, fence, '');
+      lines.push(`${s.file}:${s.focusLine} (${s.match})`, ...(s.why ? [s.why] : []), '', `${fence}${s.language}`, s.code, fence, '');
     }
   }
   if (f.suggestions.length > 0) {

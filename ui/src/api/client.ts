@@ -23,11 +23,17 @@ function getCsrfToken(): string | null {
 
 let refreshPromise: Promise<boolean> | null = null;
 
+/** Called when the session can no longer be refreshed. App registers it to clear state and show the login page. */
+let onSessionExpired: (() => void) | null = null;
+export function setSessionExpiredHandler(fn: (() => void) | null) {
+  onSessionExpired = fn;
+}
+
 export function tryRefresh(): Promise<boolean> {
   if (refreshPromise) return refreshPromise;
   const headers = new Headers();
   const csrf = getCsrfToken();
-  if (csrf) headers.set("X-XSRF-TOKEN", csrf); // απαιτείται από το CsrfDoubleSubmitFilter
+  if (csrf) headers.set("X-XSRF-TOKEN", csrf); // required by CsrfDoubleSubmitFilter
   refreshPromise = fetch(`${runtimeConfig.apiBase}/auth/refresh`, {
     method: "POST",
     credentials: "include",
@@ -73,7 +79,7 @@ export async function apiRequest<T>(
     if (refreshed) {
       return apiRequest<T>(endpoint, options, true);
     }
-    window.location.reload();
+    onSessionExpired?.();
     throw new Error("Session expired");
   }
 
