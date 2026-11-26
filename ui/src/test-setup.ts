@@ -1,12 +1,12 @@
 // src/test-setup.ts
 import "@testing-library/jest-dom/vitest";
 
-// το jsdom δεν υλοποιεί ResizeObserver, που το @xyflow/react το χρειάζεται
+// jsdom does not implement ResizeObserver, which @xyflow/react requires
 class ResizeObserverMock {
   observe() {}
   unobserve() {}
   disconnect() {}
 }
 
-// @ts-expect-error -- global polyfill μόνο για το test environment
+// @ts-expect-error -- test environment polyfill
 global.ResizeObserver = ResizeObserverMock;

@@ -16,9 +16,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [cfg, setCfg] = useState<{ selfRegistration?: boolean; firstRun?: boolean; version?: string }>({});
+  const [bootstrapToken, setBootstrapToken] = useState('');
+  const [cfg, setCfg] = useState<{ selfRegistration?: boolean; firstRun?: boolean; bootstrapRequired?: boolean; version?: string; appName?: string }>({});
   useEffect(() => { apiRequest<typeof cfg>('/config').then(setCfg).catch(() => {}); }, []);
-  const canSignUp = !!(cfg.selfRegistration || cfg.firstRun);
+  const canSignUp = !!(cfg.selfRegistration || cfg.firstRun || cfg.bootstrapRequired);
 
   const reset = (nextTab: Tab) => {
     setTab(nextTab);
@@ -64,6 +65,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
     try {
       const user = await apiRequest<{ username: string; role: string }>('/auth/register', {
         method: 'POST',
+        headers: cfg.bootstrapRequired && bootstrapToken ? { 'X-Orion-Bootstrap-Token': bootstrapToken.trim() } : undefined,
         body: JSON.stringify({ username, password }),
       });
       onLoginSuccess(user);
@@ -79,7 +81,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
   };
 
   return (
-    <div className="flex h-screen w-screen items-center justify-center bg-background">
+    <div className="orion-aurora flex h-screen w-screen items-center justify-center bg-background">
       <div className="w-96 space-y-6">
 
         {/* Logo */}
@@ -94,7 +96,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
         </div>
 
         {/* Card */}
-        <div className="bg-surface border border-border rounded-xl p-8 space-y-5 shadow-2xl">
+        <div className="orion-pop bg-surface border border-border rounded-xl p-8 space-y-5 shadow-2xl">
 
           {/* Tabs */}
           <div className={`flex rounded-lg border border-border overflow-hidden ${canSignUp ? '' : 'hidden'}`}>
@@ -158,6 +160,23 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
               />
             </div>
 
+            {tab === 'signup' && cfg.bootstrapRequired && (
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-gray-400 uppercase tracking-wider">
+                  Bootstrap token
+                </label>
+                <input
+                  type="password"
+                  className="w-full bg-background border border-border rounded-lg px-3 py-2.5 text-sm text-white placeholder-gray-600 focus:outline-none focus:border-primary transition"
+                  placeholder="ORION_BOOTSTRAP_TOKEN"
+                  value={bootstrapToken}
+                  autoComplete="off"
+                  onChange={(e) => setBootstrapToken(e.target.value)}
+                  required
+                />
+              </div>
+            )}
+
             {tab === 'signup' && (
               <div className="space-y-1">
                 <label className="text-xs font-medium text-gray-400 uppercase tracking-wider">
@@ -210,8 +229,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
           </p>
         </div>
 
-        <p className="text-center text-[10px] text-gray-700">
-          ORION {cfg.version ?? 'v5.2.0'} - Secured with JWT + HttpOnly cookies
+        <p className="text-center text-[10px] text-gray-600">
+          {cfg.appName ?? 'ORION'}{cfg.version ? ` v${cfg.version}` : ''} - Secured with JWT + HttpOnly cookies
         </p>
       </div>
     </div>
