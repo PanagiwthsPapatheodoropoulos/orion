@@ -2,6 +2,10 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiRequest } from '../api/client';
 import { RUNTIME_HELP } from '../lib/help';
+import { useEscape } from '../hooks/useEscape';
+import { useUi } from './ui/Toaster';
+import { copyText } from '../lib/clipboard';
+import { ErrorState, Skeleton } from './ui/States';
 import type { ForgetResult, Project } from '../lib/projects';
 import {
   X, FolderGit2, FolderSearch, Folder, ChevronRight, ArrowUp, Plug, Copy, Check, AlertTriangle,
@@ -9,13 +13,13 @@ import {
 } from 'lucide-react';
 
 interface BrowseEntry { name: string; path: string; compose: boolean; runtime: string | null; }
-interface BrowseResponse { path: string; hostPath: string; parent: string | null; entries: BrowseEntry[]; compose: boolean; runtime: string | null; truncated: boolean; }
+interface BrowseResponse { path: string; hostPath: string; parent: string | null; entries: BrowseEntry[]; compose: boolean; runtime: string | null; truncated: boolean; crumbs: { name: string; path: string }[]; }
 interface ServiceInfo { name: string; image: string | null; runtime: string; instrumentable: boolean; protectedService: boolean; collision: boolean; }
 interface ComposeInfo { file: string; project: string; services: ServiceInfo[]; }
 interface ScanResponse { hostPath: string; composeFiles: ComposeInfo[]; bareServices: ServiceInfo[]; warnings: string[]; }
 interface LaunchCommand { service: string; runtime: string; powershell: string; bash: string; note: string; }
-interface ApplyResponse { overlayFile: string; agentInstalled: boolean; upPowershell: string; upBash: string; commands: LaunchCommand[]; warnings: string[]; projectId: number | null; }
-interface ConnectConfig { available: boolean; workspaceRoot: string; hostRoot: string; hint?: string; }
+interface ApplyResponse { overlayFile: string; agentInstalled: boolean; upPowershell: string; upBash: string; commands: LaunchCommand[]; warnings: string[]; projectId: number | null; overlayPreview?: string | null; }
+interface ConnectConfig { available: boolean; workspaceRoot: string; hostRoot: string; roots?: string[]; hint?: string; }
 type NetworkMode = 'host-gateway' | 'orion-network';
 interface LocalSetup { agentInstalled: boolean; installPowershell: string; installBash: string; undoPowershell: string; undoBash: string; warnings: string[]; }
 
@@ -34,10 +38,14 @@ const Badge: React.FC<{ kind: string }> = ({ kind }) => (
 
 const Code: React.FC<{ text: string }> = ({ text }) => {
   const [done, setDone] = useState(false);
+  const { toast } = useUi();
   return (
     <div className="relative">
       <pre className="bg-black/70 border border-border rounded p-2 pr-10 text-[11px] text-emerald-300 overflow-x-auto whitespace-pre-wrap break-all">{text}</pre>
-      <button type="button" onClick={() => { navigator.clipboard.writeText(text); setDone(true); setTimeout(() => setDone(false), 1500); }}
+      <button type="button" onClick={async () => {
+          if (await copyText(text)) { setDone(true); setTimeout(() => setDone(false), 1500); }
+          else toast('error', 'Copy is blocked by the browser. Select the text and press Ctrl+C.');
+        }}
         className="absolute top-1.5 right-1.5 p-1 rounded bg-background border border-border text-gray-400 hover:text-white cursor-pointer">
         {done ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
       </button>
@@ -63,6 +71,7 @@ export const ProjectsHubModal: React.FC<Props> = ({
   onScopeDashboard, onInspectLogs, onLaunchTelemetry, onForgotten,
 }) => {
   const qc = useQueryClient();
+  const { confirm } = useUi();
   const [tab, setTab] = useState<'projects' | 'add'>('projects');
   const [config, setConfig] = useState<ConnectConfig | null>(null);
   const [browse, setBrowse] = useState<BrowseResponse | null>(null);
@@ -78,6 +87,10 @@ export const ProjectsHubModal: React.FC<Props> = ({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [local, setLocal] = useState<LocalSetup | null>(null);
+  const [preview, setPreview] = useState<{ text: string; warnings: string[] } | null>(null);
+
+  // a preview describes ONE selection: any change makes it stale
+  useEffect(() => { setPreview(null); }, [selected, composeFile, networkMode, installAgent, scan]);
 
   const projects = useQuery<Project[]>({ queryKey: ['projects'], queryFn: () => apiRequest<Project[]>('/projects'), enabled: isOpen });
   const list = projects.data ?? [];
@@ -142,6 +155,21 @@ export const ProjectsHubModal: React.FC<Props> = ({
     finally { setBusy(false); }
   };
 
+  const doPreview = async () => {
+    setBusy(true); setError(null);
+    try {
+      const r = await apiRequest<ApplyResponse>('/connect/apply', {
+        method: 'POST',
+        body: JSON.stringify({ path: selectedPath, composeFile, services: [...selected], networkMode, installJavaAgent: installAgent, dryRun: true }),
+      });
+      setPreview({
+        text: r.overlayPreview ?? '# No overlay file for this selection: the services are started directly. The launch commands appear after Connect.',
+        warnings: r.warnings,
+      });
+    } catch (e) { setError(errMsg(e)); }
+    finally { setBusy(false); }
+  };
+
   const prepareLocal = async () => {
     setBusy(true); setError(null);
     try { setLocal(await apiRequest<LocalSetup>('/connect/local-setup', { method: 'POST' })); }
@@ -151,7 +179,11 @@ export const ProjectsHubModal: React.FC<Props> = ({
 
   const forget = async (p: Project) => {
     const name = p.displayName || p.name;
-    if (!window.confirm(`Forget '${name}'? Its findings, incidents, graph nodes and the generated overlay file are removed. Your own project files are not touched.`)) return;
+    if (!(await confirm({
+      title: `Forget '${name}'?`,
+      message: 'Its findings, incidents, graph nodes and the generated overlay file are removed. Your own project files are not touched.',
+      confirmLabel: 'Forget project', danger: true,
+    }))) return;
     setBusy(true); setError(null);
     try {
       const res = await apiRequest<ForgetResult>(`/projects/${p.id}`, { method: 'DELETE' });
@@ -164,17 +196,19 @@ export const ProjectsHubModal: React.FC<Props> = ({
 
   const rescan = (p: Project) => { if (!p.repoPath) return; setTab('add'); setResult(null); scanFolder(p.repoPath); };
 
+  useEscape(isOpen, onClose);
   if (!isOpen) return null;
   const services = servicesOf(scan, composeFile);
-  const crumbs = (browse?.path ?? '').split('/').filter(Boolean);
+  const crumbs = browse?.crumbs ?? [];
   const tabBtn = (id: 'projects' | 'add', label: string) => (
     <button type="button" onClick={() => setTab(id)}
       className={`px-3 py-1.5 text-xs font-bold rounded-lg cursor-pointer ${tab === id ? 'bg-primary text-white' : 'text-gray-400 hover:text-white'}`}>{label}</button>
   );
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="bg-surface border border-border rounded-xl shadow-2xl w-full max-w-4xl max-h-[90vh] overflow-hidden flex flex-col">
+    <div className="orion-fade fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4"
+      onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="orion-pop bg-surface border border-border rounded-xl shadow-2xl w-full max-w-4xl max-h-[90vh] overflow-hidden flex flex-col">
         <div className="px-6 py-4 border-b border-border flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <div className="p-2 rounded-lg bg-primary/10 border border-primary/20 text-primary"><FolderGit2 className="w-5 h-5" /></div>
@@ -196,7 +230,7 @@ export const ProjectsHubModal: React.FC<Props> = ({
           {error && <p className="text-xs text-red-400 bg-red-950/30 border border-red-800/40 rounded px-3 py-2">{error}</p>}
           {notice && <p className="text-xs text-emerald-300 bg-emerald-950/30 border border-emerald-800/40 rounded px-3 py-2">{notice}</p>}
 
-          {/* ------------------------------------------------------------ projects */}
+          {/* projects */}
           {tab === 'projects' && (
             <div className="space-y-3">
               {activeProjectScope && (
@@ -206,8 +240,9 @@ export const ProjectsHubModal: React.FC<Props> = ({
                   <button type="button" onClick={() => onScopeDashboard(null)} className="text-gray-400 hover:text-white underline cursor-pointer">Show everything</button>
                 </div>
               )}
-              {projects.isLoading && <p className="text-xs text-gray-500 font-mono">Loading projects...</p>}
-              {!projects.isLoading && list.length === 0 && (
+              {projects.isLoading && <Skeleton rows={2} height="h-28" label="Loading projects" />}
+              {projects.isError && <ErrorState message="Could not load the projects." onRetry={() => projects.refetch()} />}
+              {!projects.isLoading && !projects.isError && list.length === 0 && (
                 <div className="p-8 border border-dashed border-border rounded-xl text-center space-y-3">
                   <p className="text-sm font-bold text-gray-300">No projects connected yet</p>
                   <p className="text-xs text-gray-500">Browse to a folder and ORION does the rest. No forms to fill in.</p>
@@ -263,7 +298,7 @@ export const ProjectsHubModal: React.FC<Props> = ({
             </div>
           )}
 
-          {/* ------------------------------------------------------------------ add */}
+          {/* add */}
           {tab === 'add' && isAdmin && (
             <>
               {config && !config.available && (
@@ -275,11 +310,11 @@ export const ProjectsHubModal: React.FC<Props> = ({
               {!scan && !result && config?.available && (
                 <div className="space-y-3">
                   <div className="flex items-center gap-1 flex-wrap text-xs font-mono bg-background border border-border rounded-lg px-3 py-2">
-                    <button type="button" onClick={() => load('')} className="text-primary hover:underline cursor-pointer">workspace</button>
                     {crumbs.map((c, i) => (
-                      <React.Fragment key={crumbs.slice(0, i + 1).join('/')}>
-                        <ChevronRight className="w-3 h-3 text-gray-600" />
-                        <button type="button" onClick={() => load(crumbs.slice(0, i + 1).join('/'))} className="text-gray-200 hover:underline cursor-pointer">{c}</button>
+                      <React.Fragment key={`${c.path}|${i}`}>
+                        {i > 0 && <ChevronRight className="w-3 h-3 text-gray-600" />}
+                        <button type="button" onClick={() => load(c.path)}
+                          className={`hover:underline cursor-pointer ${i === 0 ? 'text-primary' : 'text-gray-200'}`}>{c.name}</button>
                       </React.Fragment>
                     ))}
                     <span className="ml-auto text-[10px] text-gray-500 truncate max-w-[45%]" title={browse?.hostPath}>{browse?.hostPath}</span>
@@ -288,13 +323,20 @@ export const ProjectsHubModal: React.FC<Props> = ({
                   <div className="flex items-center gap-2 flex-wrap">
                     <button type="button" disabled={browsing || browse?.parent == null} onClick={() => browse?.parent != null && load(browse.parent)}
                       className="flex items-center gap-1.5 px-3 py-1.5 border border-border rounded-lg text-xs text-gray-300 hover:text-white disabled:opacity-40 cursor-pointer"><ArrowUp className="w-3.5 h-3.5" /> Up</button>
-                    <button type="button" disabled={busy || !browse} onClick={() => browse && scanFolder(browse.path)}
+                    <button type="button" disabled={busy || !browse || browse.path === '@'} onClick={() => browse && scanFolder(browse.path)}
                       className="flex items-center gap-1.5 px-3 py-1.5 bg-primary text-white rounded-lg text-xs font-bold disabled:opacity-50 cursor-pointer"><FolderSearch className="w-3.5 h-3.5" /> {busy ? 'Scanning...' : 'Select this folder'}</button>
                     {browse && (browse.compose || browse.runtime) && (
                       <span className="flex gap-1">{browse.compose && <Badge kind="compose" />}{browse.runtime && <Badge kind={browse.runtime} />}</span>
                     )}
                   </div>
 
+                  {(config?.roots?.length ?? 1) < 4 && (
+                    <p className="text-[11px] text-gray-500">
+                      Project on another drive or folder? Docker only sees folders you mount: add{' '}
+                      <code className="text-emerald-300">ORION_WORKSPACE_HOST_DIR_2=D:\Projects</code> (up to _4) to .env and run{' '}
+                      <code className="text-emerald-300">docker compose up -d ingestion-core</code>.
+                    </p>
+                  )}
                   <p className="text-[11px] text-gray-500 flex flex-wrap items-center gap-x-4 gap-y-1">
                     <span className="flex items-center gap-1"><ChevronRight className="w-3 h-3" /> Click a folder name to open it and browse inside</span>
                     <span className="flex items-center gap-1"><Plug className="w-3 h-3 text-primary" /> "Select" scans that folder and connects it to ORION</span>
@@ -315,7 +357,7 @@ export const ProjectsHubModal: React.FC<Props> = ({
                         </button>
                         {e.compose && <Badge kind="compose" />}
                         {e.runtime && <Badge kind={e.runtime} />}
-                        <button type="button" disabled={busy} onClick={() => scanFolder(e.path)} title="Scan this folder and connect it to ORION telemetry"
+                        <button type="button" disabled={busy || browse?.path === '@'} onClick={() => scanFolder(e.path)} title="Scan this folder and connect it to ORION telemetry"
                           className="flex items-center gap-1 text-[11px] px-2 py-1 rounded border border-primary/50 text-primary hover:border-primary disabled:opacity-50 cursor-pointer"><Plug className="w-3 h-3" /> Select</button>
                       </div>
                     ))}
@@ -374,7 +416,7 @@ export const ProjectsHubModal: React.FC<Props> = ({
                               </span>
                               <span className="flex items-center gap-2 text-[10px] font-mono text-gray-500">
                                 {s.protectedService ? 'ORION stack (protected)' : s.runtime === 'infra' ? 'infrastructure'
-                                  : <><Badge kind={s.runtime} />{['java', 'node', 'python', 'dotnet'].includes(s.runtime) ? 'zero-code' : 'SDK needed'}</>}
+                                  : <><Badge kind={s.runtime} />{['java', 'node', 'python', 'dotnet'].includes(s.runtime) ? 'zero-code' : s.runtime === 'web' ? 'zero-code (ORION address)' : 'SDK needed'}</>}
                               </span>
                             </label>
                           ))}
@@ -395,10 +437,24 @@ export const ProjectsHubModal: React.FC<Props> = ({
                           </label>
                         </div>
                       )}
-                      <button disabled={busy || selected.size === 0} onClick={doApply}
-                        className="w-full py-2.5 bg-primary text-white rounded-lg text-sm font-bold disabled:opacity-50 cursor-pointer">
-                        {busy ? 'Working...' : `Connect ${selected.size} service${selected.size === 1 ? '' : 's'}`}
-                      </button>
+                      <div className="flex gap-2">
+                        <button type="button" disabled={busy || selected.size === 0} onClick={doPreview}
+                          title="Show exactly what ORION would write. Nothing is changed."
+                          className="px-4 py-2.5 border border-border text-gray-200 hover:text-white rounded-lg text-sm font-bold disabled:opacity-50 cursor-pointer">
+                          Preview changes
+                        </button>
+                        <button disabled={busy || selected.size === 0} onClick={doApply}
+                          className="flex-1 py-2.5 bg-primary text-white rounded-lg text-sm font-bold disabled:opacity-50 cursor-pointer">
+                          {busy ? 'Working...' : `Connect ${selected.size} service${selected.size === 1 ? '' : 's'}`}
+                        </button>
+                      </div>
+                      {preview && (
+                        <div className="space-y-2">
+                          <div className="text-[11px] font-semibold text-gray-400">Preview only. Nothing was written to your project.</div>
+                          {preview.warnings.map((w, i) => <p key={i} className="text-[11px] text-amber-300">{w}</p>)}
+                          <Code text={preview.text} />
+                        </div>
+                      )}
                     </>
                   )}
                 </div>
@@ -431,8 +487,13 @@ export const ProjectsHubModal: React.FC<Props> = ({
                   )}
                   {result.commands.map((c) => (
                     <div key={c.service} className="space-y-1">
-                      <div className="text-[11px] font-semibold text-gray-400 font-mono">{c.service} ({c.runtime}) - direct launch</div>
-                      <Code text={isWin ? c.powershell : c.bash} />
+                      <div className="text-[11px] font-semibold text-gray-400 font-mono">
+                        {c.service} ({c.runtime}) - {c.runtime === 'web' ? 'open your app here' : 'direct launch'}
+                      </div>
+                      {c.runtime === 'web' ? (
+                        <a href={c.bash} target="_blank" rel="noreferrer"
+                          className="block bg-black/70 border border-border rounded p-2 text-[11px] text-emerald-300 underline break-all">{c.bash}</a>
+                      ) : <Code text={isWin ? c.powershell : c.bash} />}
                       <p className="text-[11px] text-gray-500">{c.note}</p>
                     </div>
                   ))}

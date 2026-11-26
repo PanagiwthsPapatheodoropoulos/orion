@@ -91,6 +91,11 @@ export const RuntimeSettingsPanel: React.FC = () => {
         </label>
         <Tip text={HELP.autonomous} />
       </div>
+      {enabled && !protectedServices.trim() && (
+        <p className="orion-rise text-[11px] text-amber-300 bg-amber-950/30 border border-amber-800/40 rounded px-3 py-2">
+          Autonomous mode is on and no service is protected, so every auto-approved action can run on any service without a human. Add your critical services below.
+        </p>
+      )}
 
       <div className="grid grid-cols-2 gap-3">
         <label className="block text-[11px] text-gray-400 space-y-1">

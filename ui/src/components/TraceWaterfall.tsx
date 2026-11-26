@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { apiRequest } from '../api/client';
+import { ErrorState, Skeleton } from './ui/States';
 
 interface Row { id: string; parent: string | null; service: string; name: string; startMs: number; durMs: number; error: boolean; detail: string; }
 
@@ -22,8 +23,8 @@ export const TraceWaterfall: React.FC<{ traceId: string }> = ({ traceId }) => {
     };
   }, [q.data]);
 
-  if (q.isLoading) return <p className="text-[11px] text-gray-500 font-mono">Loading trace...</p>;
-  if (q.isError) return <p className="text-[11px] text-amber-300">{q.error instanceof Error ? q.error.message : 'Trace unavailable'}</p>;
+  if (q.isLoading) return <Skeleton rows={4} height="h-3" label="Loading trace" />;
+  if (q.isError) return <ErrorState message={q.error instanceof Error ? q.error.message : 'Trace unavailable'} />;
 
   return (
     <div className="bg-black/60 border border-border rounded p-2 space-y-0.5 overflow-x-auto">

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Key, Trash2, UserPlus } from 'lucide-react';
 import { apiRequest } from '../api/client';
+import { useUi } from './ui/Toaster';
 
 interface UserRow { id: number; username: string; role: string; createdAt: string; }
 
@@ -14,6 +15,9 @@ export const UsersPanel: React.FC = () => {
   const [password, setPassword] = useState('');
   const [role, setRole] = useState('ROLE_VIEWER');
   const [error, setError] = useState<string | null>(null);
+  const [resetFor, setResetFor] = useState<UserRow | null>(null);
+  const [resetPassword, setResetPassword] = useState('');
+  const { confirm } = useUi();
 
   const users = useQuery({ queryKey: ['users'], queryFn: () => apiRequest<UserRow[]>('/admin/users') });
   const fail = (e: unknown) => setError(e instanceof Error ? e.message : 'Request failed');
@@ -40,7 +44,7 @@ export const UsersPanel: React.FC = () => {
   const resetPw = useMutation({
     mutationFn: (v: { id: number; password: string }) =>
       apiRequest(`/admin/users/${v.id}/password`, { method: 'PUT', body: JSON.stringify({ password: v.password }) }),
-    onSuccess: done,
+    onSuccess: () => { setResetFor(null); setResetPassword(''); done(); },
     onError: fail,
   });
 
@@ -62,14 +66,17 @@ export const UsersPanel: React.FC = () => {
               <td className="pr-2 text-gray-500">{u.createdAt ? new Date(u.createdAt).toLocaleDateString() : ''}</td>
               <td className="text-right whitespace-nowrap">
                 <button className="p-1 text-gray-500 hover:text-amber-300 cursor-pointer" title="Reset password (closes all their sessions)"
-                  onClick={() => {
-                    const p = window.prompt(`New password for '${u.username}' (12-72 characters). All their sessions are closed.`);
-                    if (p) resetPw.mutate({ id: u.id, password: p });
-                  }}>
+                  onClick={() => { setResetFor(u); setResetPassword(''); }}>
                   <Key className="w-3.5 h-3.5" />
                 </button>
                 <button className="p-1 text-gray-500 hover:text-red-400 cursor-pointer" title="Delete user"
-                  onClick={() => { if (window.confirm(`Delete '${u.username}'?`)) remove.mutate(u.id); }}>
+                  onClick={async () => {
+                    if (await confirm({
+                      title: `Delete '${u.username}'?`,
+                      message: 'The account is removed and its sessions stop working.',
+                      confirmLabel: 'Delete', danger: true,
+                    })) remove.mutate(u.id);
+                  }}>
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
               </td>
@@ -77,6 +84,18 @@ export const UsersPanel: React.FC = () => {
           ))}
         </tbody>
       </table>
+      {resetFor && (
+        <div className="orion-rise flex flex-wrap items-center gap-2 p-2 border border-amber-800/50 bg-amber-950/20 rounded">
+          <span className="text-[11px] text-amber-200">New password for <strong>{resetFor.username}</strong> (all their sessions are closed):</span>
+          <input autoFocus className={input} type="password" autoComplete="new-password" placeholder="12-72 characters"
+            value={resetPassword} onChange={(e) => setResetPassword(e.target.value)} />
+          <button disabled={resetPw.isPending || resetPassword.length < 12 || resetPassword.length > 72}
+            onClick={() => resetPw.mutate({ id: resetFor.id, password: resetPassword })}
+            className="px-3 py-1 bg-amber-600 hover:bg-amber-500 text-white rounded text-xs font-bold disabled:opacity-50 cursor-pointer">Reset</button>
+          <button onClick={() => { setResetFor(null); setResetPassword(''); }}
+            className="px-3 py-1 border border-border text-gray-300 rounded text-xs cursor-pointer">Cancel</button>
+        </div>
+      )}
       <div className="flex flex-wrap gap-2 pt-1">
         <input className={input} placeholder="username" value={username} onChange={(e) => setUsername(e.target.value)} />
         <input className={input} type="password" placeholder="password (12+ chars)" value={password}

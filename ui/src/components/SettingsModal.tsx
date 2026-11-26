@@ -9,6 +9,8 @@ import { DetectionTuningPanel } from './DetectionTuningPanel';
 import { ChangePasswordPanel } from './ChangePasswordPanel';
 import { PostmortemPanel } from './PostmortemPanel';
 import { Tip } from './ui/Tip';
+import { useEscape } from '../hooks/useEscape';
+import { ErrorState, Skeleton } from './ui/States';
 import { HELP } from '../lib/help';
 
 interface Thresholds { errorRateThreshold: number; p99LatencyThresholdMs: number; windowSeconds: number; }
@@ -89,6 +91,7 @@ export const SettingsModal: React.FC<{ isOpen: boolean; onClose: () => void; isA
     onError: (e: unknown) => setError(e instanceof Error ? e.message : 'Delete failed'),
   });
 
+  useEscape(isOpen, onClose);
   if (!isOpen) return null;
   const data = thresholds.data ?? {};
   const rows = Object.entries(data).sort(([a], [b]) => (a === DEFAULT_KEY ? -1 : b === DEFAULT_KEY ? 1 : a.localeCompare(b)));
@@ -96,8 +99,9 @@ export const SettingsModal: React.FC<{ isOpen: boolean; onClose: () => void; isA
   const p = policy.data;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="bg-surface border border-border rounded-xl shadow-2xl w-full max-w-3xl max-h-[90vh] overflow-hidden flex flex-col">
+    <div className="orion-fade fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4"
+      onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="orion-pop bg-surface border border-border rounded-xl shadow-2xl w-full max-w-3xl max-h-[90vh] overflow-hidden flex flex-col">
         <div className="px-6 py-4 border-b border-border flex items-center justify-between">
           <div className="flex items-center gap-3">
             <div className="p-2 rounded-lg bg-primary/10 border border-primary/20 text-primary"><SlidersHorizontal className="w-5 h-5" /></div>
@@ -113,6 +117,8 @@ export const SettingsModal: React.FC<{ isOpen: boolean; onClose: () => void; isA
           <section className="space-y-2">
             <h3 className="text-xs font-bold uppercase tracking-wider text-gray-400">Anomaly thresholds</h3>
             {error && <p className="text-xs text-red-400 bg-red-950/30 border border-red-800/40 rounded px-3 py-2">{error}</p>}
+            {thresholds.isLoading && <Skeleton rows={3} height="h-8" label="Loading thresholds" />}
+            {thresholds.isError && <ErrorState message="Could not load the thresholds." onRetry={() => thresholds.refetch()} />}
             <table className="w-full text-left">
               <thead>
                 <tr className="text-[10px] uppercase text-gray-500 font-mono">
