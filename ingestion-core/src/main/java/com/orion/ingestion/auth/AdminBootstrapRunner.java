@@ -27,7 +27,8 @@ public class AdminBootstrapRunner implements ApplicationRunner {
     @Override
     public void run(ApplicationArguments args) {
         if (password.isBlank() && passwordHash.isBlank()) {
-            log.info("Admin bootstrap skipped (no ORION_ADMIN_PASSWORD / ORION_ADMIN_PASSWORD_HASH set).");
+            log.warn("Admin bootstrap skipped (no ORION_ADMIN_PASSWORD / ORION_ADMIN_PASSWORD_HASH set). {} user(s) exist. "
+                    + "Outside dev the first account can only be created with ORION_BOOTSTRAP_TOKEN.", users.count());
             return;
         }
         if (users.findByUsername(username).isPresent()) return;
