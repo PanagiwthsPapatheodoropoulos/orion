@@ -51,6 +51,12 @@ public class FindingController {
     @Operation(summary = "Markdown report of the open findings with fix suggestions")
     @GetMapping("/report")
     public Map<String, String> report(@RequestParam(defaultValue = "25") int limit) {
+        Set<String> allowed = projectService.allowedServicesForCurrentUser();
+        if (allowed != null) {
+            if (allowed.isEmpty()) return Map.of("markdown", "# ORION open findings\n\nNo open findings for your projects.\n");
+            Object md = fullReport.build(false, 100_000, new ArrayList<>(allowed), false).get("markdown");
+            return Map.of("markdown", String.valueOf(md));
+        }
         return Map.of("markdown", service.report(limit));
     }
 
@@ -60,6 +66,16 @@ public class FindingController {
                                           @RequestParam(defaultValue = "200000") int maxChars,
                                           @RequestParam(required = false) List<String> services,
                                           @RequestParam(defaultValue = "true") boolean prefix) {
+        Set<String> allowed = projectService.allowedServicesForCurrentUser();
+        if (allowed != null) {
+            List<String> effective = (services == null || services.isEmpty())
+                    ? new ArrayList<>(allowed)
+                    : services.stream().filter(allowed::contains).toList();
+            if (effective.isEmpty()) {
+                return Map.of("markdown", "# ORION full report\n\nNo findings.\n", "findings", 0, "truncated", false);
+            }
+            return fullReport.build(closed, maxChars, effective, false);
+        }
         return fullReport.build(closed, maxChars, services, prefix);
     }
 

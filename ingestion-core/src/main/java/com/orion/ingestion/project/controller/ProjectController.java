@@ -41,7 +41,7 @@ public class ProjectController {
 
     @Operation(summary = "Register a new monitored project")
     @PostMapping
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize("hasAnyRole('ADMIN','OPERATOR')")
     @Auditable
     public ResponseEntity<ProjectResponse> createProject(@Valid @RequestBody CreateProjectRequest req) {
         ProjectResponse created = projectService.createProject(req);
@@ -50,7 +50,7 @@ public class ProjectController {
 
     @Operation(summary = "Update an existing project")
     @PutMapping("/{id}")
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize("hasAnyRole('ADMIN','OPERATOR')")
     @Auditable
     public ResponseEntity<ProjectResponse> updateProject(
             @PathVariable Long id,
@@ -60,7 +60,7 @@ public class ProjectController {
 
     @Operation(summary = "Forget a project: removes its overlay, findings, incidents and topology nodes")
     @DeleteMapping("/{id}")
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize("hasAnyRole('ADMIN','OPERATOR')")
     @Auditable
     public ResponseEntity<Map<String, Object>> deleteProject(@PathVariable Long id) {
         return ResponseEntity.ok(connectService.forgetProject(id));

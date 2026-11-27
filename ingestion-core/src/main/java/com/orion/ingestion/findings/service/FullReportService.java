@@ -8,6 +8,8 @@ import com.orion.ingestion.findings.enums.FindingStatus;
 import com.orion.ingestion.project.repository.ProjectRepository;
 import com.orion.ingestion.threshold.service.ThresholdConfigService;
 import com.orion.ingestion.topology.service.TopologyGraphService;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -120,7 +122,13 @@ public class FullReportService {
 
     private void appendProjects(StringBuilder sb) {
         sb.append("## Connected projects\n\n");
-        var list = projects.findAll();
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        boolean isAdmin = auth == null || !auth.isAuthenticated()
+                || auth.getAuthorities().stream().anyMatch(a -> "ROLE_ADMIN".equals(a.getAuthority()));
+        String username = auth != null ? auth.getName() : null;
+        var list = projects.findAll().stream()
+                .filter(p -> isAdmin || Objects.equals(p.getOwnerUsername(), username))
+                .toList();
         if (list.isEmpty()) sb.append("None.\n");
         list.forEach(p -> sb.append("- ").append(p.getName()).append(": services [").append(p.getServices())
                 .append("], path ").append(p.getRepoPath()).append('\n'));
