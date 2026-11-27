@@ -1029,6 +1029,7 @@ public class ConnectService {
 
     /** Removes the generated overlay, then wipes everything ORION knows about the project (row, findings, incidents, topology). */
     public Map<String, Object> forgetProject(Long id) {
+        projectService.getProjectById(id);
         ProjectEntity p = projectRepo.findById(id).orElseThrow(() -> new NoSuchElementException("Project not found"));
         if (docker.hiddenProjects().contains(p.getName())) {
             throw new IllegalArgumentException("ORION's own stack cannot be forgotten");

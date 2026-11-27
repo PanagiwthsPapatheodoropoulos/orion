@@ -24,7 +24,7 @@ import { FindingDrawer } from './components/FindingDrawer';
 const SettingsModal = lazy(() => import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })));
 import { Finding, FINDINGS_KEY, fetchOpenFindings } from './lib/findings';
 
-interface AuthUser { username: string; role: string; bypass?: boolean; }
+interface AuthUser { username: string; role: string; }
 interface TopologyEdge { source: string; target: string; errorRate: number; errorCount: number; }
 
 interface TelemetryPrefill {
@@ -387,18 +387,16 @@ export default function App() {
 
           <span className="flex items-center gap-1.5 bg-background border border-border px-2.5 py-1 rounded-md text-gray-200">
             <UserCheck className="w-3.5 h-3.5 text-primary" />
-            <span>{user.bypass ? 'local (no login)' : user.username}</span>
+            <span>{user.username}</span>
           </span>
 
-          {!user.bypass && (
-            <button
-              onClick={handleLogout}
-              className="flex items-center gap-1 text-gray-400 hover:text-red-400 transition cursor-pointer p-1 rounded"
-              title="Sign out of ORION"
-            >
-              <LogOut className="w-4 h-4" />
-            </button>
-          )}
+          <button
+            onClick={handleLogout}
+            className="flex items-center gap-1 text-gray-400 hover:text-red-400 transition cursor-pointer p-1 rounded"
+            title="Sign out of ORION"
+          >
+            <LogOut className="w-4 h-4" />
+          </button>
         </div>
       </header>
 

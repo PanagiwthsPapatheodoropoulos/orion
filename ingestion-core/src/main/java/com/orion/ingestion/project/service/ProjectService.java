@@ -14,8 +14,14 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
@@ -27,6 +33,40 @@ public class ProjectService {
     private final ProjectRepository projectRepository;
     private final ProjectMapper projectMapper;
     private final StringRedisTemplate redis;
+
+    private static String currentUsername() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        return auth != null && auth.isAuthenticated() ? auth.getName() : null;
+    }
+
+    private static boolean isAdmin() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || !auth.isAuthenticated()) return true; // internal / non-HTTP context
+        return auth.getAuthorities().stream().anyMatch(a -> "ROLE_ADMIN".equals(a.getAuthority()));
+    }
+
+    private static void assertCanAccess(ProjectEntity entity) {
+        if (isAdmin()) return;
+        String user = currentUsername();
+        if (user == null || !Objects.equals(entity.getOwnerUsername(), user)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Access denied to project: " + entity.getName());
+        }
+    }
+
+    /** Returns null when unrestricted (admin), or the set of service names owned by the current user. */
+    @Transactional(readOnly = true)
+    public Set<String> allowedServicesForCurrentUser() {
+        if (isAdmin()) return null;
+        String user = currentUsername();
+        if (user == null) return Set.of();
+        return projectRepository.findByOwnerUsername(user).stream()
+                .map(ProjectEntity::getServices)
+                .filter(Objects::nonNull)
+                .flatMap(s -> Arrays.stream(s.split(",")))
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .collect(Collectors.toSet());
+    }
 
     /** Tells every open browser (and the IDE extension) that the project list changed. Sent AFTER the commit, so a refetch sees the new row. */
     private void announce() {
@@ -49,23 +89,28 @@ public class ProjectService {
 
     @Transactional(readOnly = true)
     public List<ProjectResponse> getAllProjects() {
-        return projectRepository.findAll().stream()
+        List<ProjectEntity> rows = isAdmin()
+                ? projectRepository.findAll()
+                : projectRepository.findByOwnerUsername(currentUsername());
+        return rows.stream()
                 .map(projectMapper::toResponse)
                 .toList();
     }
 
     @Transactional(readOnly = true)
     public ProjectResponse getProjectById(Long id) {
-        return projectRepository.findById(id)
-                .map(projectMapper::toResponse)
+        ProjectEntity entity = projectRepository.findById(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Project not found with id: " + id));
+        assertCanAccess(entity);
+        return projectMapper.toResponse(entity);
     }
 
     @Transactional(readOnly = true)
     public ProjectResponse getProjectByName(String name) {
-        return projectRepository.findByName(name)
-                .map(projectMapper::toResponse)
+        ProjectEntity entity = projectRepository.findByName(name)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Project not found with name: " + name));
+        assertCanAccess(entity);
+        return projectMapper.toResponse(entity);
     }
 
     @Transactional
@@ -83,6 +128,7 @@ public class ProjectService {
                 .repoPath(req.repoPath())
                 .status(ProjectStatus.ACTIVE)
                 .services(servicesStr)
+                .ownerUsername(currentUsername())
                 .build();
 
         ProjectEntity saved = projectRepository.save(entity);
@@ -96,6 +142,7 @@ public class ProjectService {
     public ProjectResponse updateProject(Long id, UpdateProjectRequest req) {
         ProjectEntity entity = projectRepository.findById(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Project not found with id: " + id));
+        assertCanAccess(entity);
 
         if (req.displayName() != null) entity.setDisplayName(req.displayName());
         if (req.description() != null) entity.setDescription(req.description());
@@ -110,9 +157,9 @@ public class ProjectService {
 
     @Transactional
     public void deleteProject(Long id) {
-        if (!projectRepository.existsById(id)) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Project not found with id: " + id);
-        }
+        ProjectEntity entity = projectRepository.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Project not found with id: " + id));
+        assertCanAccess(entity);
         projectRepository.deleteById(id);
         log.info("Deleted project id: {}", id);
         announce();

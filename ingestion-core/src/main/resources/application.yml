@@ -129,7 +129,6 @@ orion:
   auth:
     self-registration-enabled: ${ORION_SELF_REGISTRATION_ENABLED:false}
     bootstrap-token: ${ORION_BOOTSTRAP_TOKEN:}   # optional: lets the FIRST account be created outside dev
-    local-bypass: ${ORION_LOCAL_BYPASS:false}   # only honoured with the dev profile; compose turns it on for local use
   telemetry-studio:
     enabled: ${ORION_TELEMETRY_STUDIO_ENABLED:true}
   kafka:

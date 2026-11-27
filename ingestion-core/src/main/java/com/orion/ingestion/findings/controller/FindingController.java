@@ -5,10 +5,12 @@ import com.orion.ingestion.findings.dto.FindingDto;
 import com.orion.ingestion.findings.enums.FindingStatus;
 import com.orion.ingestion.findings.service.FindingService;
 import com.orion.ingestion.findings.service.FullReportService;
+import com.orion.ingestion.project.service.ProjectService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
@@ -30,13 +32,20 @@ public class FindingController {
 
     private final FindingService service;
     private final FullReportService fullReport;
+    private final ProjectService projectService;
 
     @Operation(summary = "List findings (default: OPEN). Suggestions are only included in the detail call.")
     @GetMapping
     public List<FindingDto> list(@RequestParam(defaultValue = "OPEN") List<FindingStatus> status,
                                  @RequestParam(name = "service", required = false) String serviceName,
                                  @RequestParam(defaultValue = "200") int limit) {
-        return service.list(status, serviceName, limit);
+        Set<String> allowed = projectService.allowedServicesForCurrentUser();
+        if (allowed != null && serviceName != null && !allowed.contains(serviceName)) {
+            return List.of();
+        }
+        List<FindingDto> out = service.list(status, serviceName, limit);
+        if (allowed == null) return out;
+        return out.stream().filter(f -> allowed.contains(f.service())).toList();
     }
 
     @Operation(summary = "Markdown report of the open findings with fix suggestions")
@@ -57,13 +66,21 @@ public class FindingController {
     @Operation(summary = "Open findings that point at a source location (for IDE extensions)")
     @GetMapping("/locations")
     public List<Map<String, Object>> locations(@RequestParam(defaultValue = "300") int limit) {
-        return service.locations(limit);
+        Set<String> allowed = projectService.allowedServicesForCurrentUser();
+        List<Map<String, Object>> out = service.locations(limit);
+        if (allowed == null) return out;
+        return out.stream().filter(m -> allowed.contains(String.valueOf(m.getOrDefault("service", "")))).toList();
     }
 
     @Operation(summary = "Finding detail including generated fix suggestions")
     @GetMapping("/{id}")
     public FindingDto get(@PathVariable Long id) {
-        return service.get(id);
+        FindingDto dto = service.get(id);
+        Set<String> allowed = projectService.allowedServicesForCurrentUser();
+        if (allowed != null && !allowed.contains(dto.service())) {
+            throw new AccessDeniedException("Finding belongs to a service outside your projects");
+        }
+        return dto;
     }
 
     @Operation(summary = "Acknowledge / resolve / ignore / re-open a finding")

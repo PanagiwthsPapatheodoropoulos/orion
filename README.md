@@ -88,8 +88,8 @@ docker compose --profile observability up -d
 
 | Service | Address | Notes |
 | :--- | :--- | :--- |
-| **ORION Web UI** | `http://localhost:52305` | Local dev profile enables `ORION_LOCAL_BYPASS=true`; production profile requires seeded admin or `ORION_BOOTSTRAP_TOKEN` |
-| **Nginx HTTPS Gateway** | `https://localhost:52343` | Reverse proxy with strict headers & rate-limiting; disables local dev bypass (`X-Orion-Edge: 1`) |
+| **ORION Web UI** | `http://localhost:52305` | Authenticated dashboard; requires seeded admin (`ORION_ADMIN_PASSWORD`) or `ORION_BOOTSTRAP_TOKEN` |
+| **Nginx HTTPS Gateway** | `https://localhost:52343` | Reverse proxy with strict headers & rate-limiting (`X-Orion-Edge: 1`) |
 | **Ingestion Core API** | `http://localhost:52380` | REST & WebSocket backend (`/api/...`, `/ws/...`) |
 | **Web Telemetry Proxy** | `http://localhost:52360` | Instrument browser apps via `http://<service>.<port>.web.localhost:52360` |
 | **OTLP Receiver (HTTP / gRPC)** | `127.0.0.1:52318` / `52317` | Collector HTTP/gRPC endpoints |
