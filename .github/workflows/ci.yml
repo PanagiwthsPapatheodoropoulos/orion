@@ -67,8 +67,8 @@ jobs:
 
       - name: No mojibake (UTF-8 text mis-decoded as Windows-1253) in tracked files
         run: |
-          if git grep -nI -e 'β€' -e 'Γ—' -e 'Β·' -- . ':!.github/workflows/ci.yml' ':!tools/fix_mojibake.py'; then
-            echo "Mis-decoded text found. Repair with: python tools/fix_mojibake.py --write"
+          if git grep -nI -e 'β€' -e 'Γ—' -e 'Β·' -- . ':!.github/workflows/ci.yml'; then
+            echo "Mis-decoded UTF-8 text found in tracked files."
             exit 1
           fi
 
