@@ -20,17 +20,15 @@ public class JwtAuthFilter extends OncePerRequestFilter {
 
     private final SessionValidator sessions;
     private final CookieService cookieService;
-    private final LocalBypass localBypass;
 
     public static int claimedVersion(Claims c) {
         Integer v = c.get("tv", Integer.class);
         return v == null ? 0 : v;
     }
 
-    public JwtAuthFilter(SessionValidator sessions, CookieService cookieService, LocalBypass localBypass) {
+    public JwtAuthFilter(SessionValidator sessions, CookieService cookieService) {
         this.sessions = sessions;
         this.cookieService = cookieService;
-        this.localBypass = localBypass;
     }
 
     @Override
@@ -43,10 +41,6 @@ public class JwtAuthFilter extends OncePerRequestFilter {
             sessions.validate(tokenOpt.get()).ifPresent(s ->
                     SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
                             s.username(), null, List.of(new SimpleGrantedAuthority(s.role())))));
-        }
-        if (SecurityContextHolder.getContext().getAuthentication() == null && localBypass.allows(request)) {
-            SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
-                    LocalBypass.USER, null, List.of(new SimpleGrantedAuthority("ROLE_ADMIN"))));
         }
         filterChain.doFilter(request, response);
     }

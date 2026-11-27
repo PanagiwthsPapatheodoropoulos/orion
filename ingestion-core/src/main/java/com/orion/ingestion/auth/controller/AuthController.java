@@ -12,7 +12,6 @@ import com.orion.ingestion.auth.service.CookieService;
 import com.orion.ingestion.auth.service.JwtService;
 import com.orion.ingestion.auth.service.LoginRateLimiter;
 import com.orion.ingestion.auth.service.TokenHasher;
-import com.orion.ingestion.auth.LocalBypass;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -53,7 +52,6 @@ public class AuthController {
     private final PasswordEncoder passwordEncoder;
     private final LoginRateLimiter loginRateLimiter;
     private final JdbcTemplate jdbc;
-    private final LocalBypass localBypass;
     private final SecureRandom secureRandom = new SecureRandom();
 
     @Value("${orion.jwt.refresh-token-validity-ms:604800000}")
@@ -270,8 +268,6 @@ public class AuthController {
     public ResponseEntity<?> me(HttpServletRequest request, HttpServletResponse response) {
         var tokenOpt = cookieService.extractCookie(request, CookieService.ACCESS_COOKIE_NAME);
         if (tokenOpt.isEmpty()) {
-            ResponseEntity<?> local = localAdmin(request, response);
-            if (local != null) return local;
             return ResponseEntity.status(401).body(Map.of("error", "Not authenticated"));
         }
         try {
@@ -295,19 +291,8 @@ public class AuthController {
             }
             return ResponseEntity.ok(Map.of("username", current.get().getUsername(), "role", current.get().getRole().name()));
         } catch (Exception e) {
-            ResponseEntity<?> local = localAdmin(request, response);
-            if (local != null) return local;
             return ResponseEntity.status(401).body(Map.of("error", "Invalid or expired session"));
         }
-    }
-
-    /** Dev bypass: answer /me as the local admin and make sure the CSRF cookie exists. */
-    private ResponseEntity<?> localAdmin(HttpServletRequest request, HttpServletResponse response) {
-        if (!localBypass.allows(request)) return null;
-        if (cookieService.extractCookie(request, CookieService.CSRF_COOKIE_NAME).isEmpty()) {
-            cookieService.setCsrfCookie(response, generateSecureToken());
-        }
-        return ResponseEntity.ok(Map.of("username", LocalBypass.USER, "role", "ROLE_ADMIN", "bypass", true));
     }
 
     private String generateSecureToken() {

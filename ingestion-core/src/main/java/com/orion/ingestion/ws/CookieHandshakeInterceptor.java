@@ -1,6 +1,5 @@
 package com.orion.ingestion.ws;
 
-import com.orion.ingestion.auth.LocalBypass;
 import com.orion.ingestion.auth.SessionValidator;
 import com.orion.ingestion.auth.service.CookieService;
 import lombok.RequiredArgsConstructor;
@@ -19,7 +18,6 @@ public class CookieHandshakeInterceptor implements HandshakeInterceptor {
 
     private final SessionValidator sessions;
     private final CookieService cookieService;
-    private final LocalBypass localBypass;
 
     @Override
     public boolean beforeHandshake(ServerHttpRequest request, ServerHttpResponse response,
@@ -34,10 +32,6 @@ public class CookieHandshakeInterceptor implements HandshakeInterceptor {
                     attributes.put("token", tokenOpt.get());       // re-validated by the sweep: expiry, role change, deletion
                     return true;
                 }
-            }
-            if (localBypass.allows(http)) {   // dev bypass: no cookie, no expiry
-                attributes.put("username", LocalBypass.USER);
-                return true;
             }
         }
         return false;

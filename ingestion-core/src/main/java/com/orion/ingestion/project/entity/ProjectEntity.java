@@ -42,6 +42,9 @@ public class ProjectEntity {
     @Builder.Default
     private String services = "";
 
+    @Column(name = "owner_username", length = 100)
+    private String ownerUsername;
+
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
