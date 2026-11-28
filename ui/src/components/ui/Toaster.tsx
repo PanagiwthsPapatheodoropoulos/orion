@@ -26,9 +26,9 @@ const FALLBACK: UiApi = { toast: () => {}, confirm: async (o) => window.confirm(
 export const useUi = (): UiApi => useContext(UiContext) ?? FALLBACK;
 
 const LOOK: Record<ToastKind, { box: string; icon: React.ReactNode }> = {
-  success: { box: 'border-emerald-700/60 bg-emerald-950/85 text-emerald-100', icon: <CheckCircle2 className="w-4 h-4 text-emerald-400" /> },
-  error: { box: 'border-red-700/60 bg-red-950/85 text-red-100', icon: <AlertTriangle className="w-4 h-4 text-red-400" /> },
-  info: { box: 'border-sky-700/60 bg-slate-900/90 text-sky-100', icon: <Info className="w-4 h-4 text-sky-400" /> },
+  success: { box: 'border-emerald-700 bg-emerald-950 text-emerald-100', icon: <CheckCircle2 className="w-4 h-4 text-emerald-400" /> },
+  error: { box: 'border-red-700 bg-red-950 text-red-100', icon: <AlertTriangle className="w-4 h-4 text-red-400" /> },
+  info: { box: 'border-sky-700 bg-slate-900 text-sky-100', icon: <Info className="w-4 h-4 text-sky-400" /> },
 };
 
 export const UiProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -76,7 +76,7 @@ export const UiProvider: React.FC<{ children: React.ReactNode }> = ({ children }
         className="pointer-events-none fixed bottom-4 right-4 z-[80] flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2">
         {toasts.map((t) => (
           <div key={t.id} role={t.kind === 'error' ? 'alert' : 'status'}
-            className={`orion-slide-in pointer-events-auto flex items-start gap-2 rounded-lg border px-3 py-2.5 text-xs shadow-xl backdrop-blur-sm ${LOOK[t.kind].box}`}>
+            className={`orion-slide-in pointer-events-auto flex items-start gap-2 rounded-lg border px-3 py-2.5 text-xs shadow-md ${LOOK[t.kind].box}`}>
             <span className="mt-0.5 shrink-0">{LOOK[t.kind].icon}</span>
             <span className="flex-1 break-words">{t.text}</span>
             <button type="button" aria-label="Dismiss" onClick={() => dismiss(t.id)}

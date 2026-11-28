@@ -45,8 +45,8 @@ const CopyButton: React.FC<{ text: string; label?: string }> = ({ text, label })
 const WAIT_PARTS: [string, string, string][] = [
   ['backendMs', 'Backend', 'bg-red-500'],
   ['networkMs', 'Network', 'bg-amber-500'],
-  ['renderMs', 'UI render', 'bg-violet-500'],
-  ['blockedMs', 'Main thread blocked', 'bg-pink-500'],
+  ['renderMs', 'UI render', 'bg-sky-500'],
+  ['blockedMs', 'Main thread blocked', 'bg-orange-500'],
   ['idleMs', 'Other client time', 'bg-slate-500'],
 ];
 

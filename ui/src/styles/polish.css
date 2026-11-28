@@ -13,8 +13,6 @@
 @keyframes orion-rise { from { opacity: 0; transform: translateY(6px) } to { opacity: 1; transform: none } }
 @keyframes orion-shimmer { to { background-position: -200% 0 } }
 @keyframes orion-ring { 0% { transform: scale(1); opacity: .7 } 100% { transform: scale(2.8); opacity: 0 } }
-@keyframes orion-drift { to { transform: translate3d(8vmax, 6vmax, 0) scale(1.15) } }
-@keyframes orion-sweep { to { background-position: -200% 0 } }
 @keyframes orion-flow { to { stroke-dashoffset: -22 } }
 
 .orion-fade { animation: orion-fade .18s var(--orion-ease) both }
@@ -25,24 +23,13 @@
 .orion-lift { transition: transform .15s var(--orion-ease), box-shadow .15s var(--orion-ease), border-color .15s }
 .orion-lift:hover { transform: translateY(-1px); box-shadow: 0 8px 20px -10px rgba(0, 0, 0, .8) }
 
-.orion-glow { transition: box-shadow .2s var(--orion-ease), border-color .15s, background-color .15s }
-.orion-glow:hover { box-shadow: 0 0 0 1px rgba(96, 165, 250, .35), 0 6px 18px -6px rgba(59, 130, 246, .55) }
+.orion-glow { transition: border-color .15s, background-color .15s, box-shadow .15s var(--orion-ease) }
+.orion-glow:hover { border-color: #475569; box-shadow: 0 2px 8px -2px rgba(0, 0, 0, .65) }
 
-/* header: flat colour (no backdrop blur, it repaints the whole window) + a slow light sweep on its bottom edge */
-.orion-glass { background: #0f172a }
-.orion-glass::after {
-  content: ''; position: absolute; left: 0; right: 0; bottom: -1px; height: 1px; pointer-events: none;
-  background: linear-gradient(90deg, transparent, rgba(96, 165, 250, .8), transparent);
-  background-size: 200% 100%;
-  animation: orion-sweep 7s linear infinite;
-}
+/* header: flat architectural slate surface */
+.orion-topbar { background: #0f172a }
 
 .orion-logo { position: relative; display: inline-flex }
-.orion-logo::after {
-  content: ''; position: absolute; inset: 3px; border-radius: 50%; pointer-events: none;
-  border: 1px solid rgba(96, 165, 250, .8);
-  animation: orion-ring 2.6s ease-out infinite;
-}
 
 .orion-skeleton {
   border-radius: .5rem;
@@ -51,21 +38,17 @@
   animation: orion-shimmer 1.4s linear infinite;
 }
 
-/* login backdrop: two drifting colour fields (compositor only) */
-.orion-aurora { position: relative; overflow: hidden }
-.orion-aurora::before, .orion-aurora::after {
-  content: ''; position: absolute; width: 60vmax; height: 60vmax; border-radius: 50%;
-  opacity: .32; pointer-events: none; will-change: transform;
+/* login workspace backdrop: crisp slate background with restrained telemetry gridlines */
+.orion-login-bg {
+  position: relative;
+  background-color: #090d16;
+  background-image:
+    linear-gradient(to right, rgba(148, 163, 184, .04) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(148, 163, 184, .04) 1px, transparent 1px);
+  background-size: 48px 48px;
 }
-.orion-aurora::before { left: -20vmax; top: -25vmax; background: radial-gradient(circle, #2563eb, transparent 65%); animation: orion-drift 22s ease-in-out infinite alternate }
-.orion-aurora::after { right: -25vmax; bottom: -30vmax; background: radial-gradient(circle, #7c3aed, transparent 65%); animation: orion-drift 28s ease-in-out infinite alternate-reverse }
-.orion-aurora > * { position: relative; z-index: 1 }
 
 /* topology canvas */
-.orion-canvas::after {
-  content: ''; position: absolute; inset: 0; z-index: 4; pointer-events: none;
-  background: radial-gradient(ellipse at center, transparent 55%, rgba(2, 6, 23, .6) 100%);
-}
 .react-flow__panel { z-index: 6 }
 .react-flow__edge-path { transition: stroke .3s, stroke-width .3s }
 .react-flow__edge.animated .react-flow__edge-path { stroke-dasharray: 6 5; animation: orion-flow .9s linear infinite }
@@ -73,27 +56,27 @@
 .orion-chip {
   display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px;
   font: 600 10px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; color: #cbd5e1;
-  background: rgba(15, 23, 42, .88); border: 1px solid #1e293b;
+  background: #0f172a; border: 1px solid #1e293b;
 }
-.orion-chip--bad { color: #fecaca; border-color: rgba(239, 68, 68, .55); background: rgba(127, 29, 29, .45) }
-.orion-chip--warn { color: #fde68a; border-color: rgba(245, 158, 11, .5); background: rgba(120, 53, 15, .4) }
+.orion-chip--bad { color: #fecaca; border-color: rgba(239, 68, 68, .55); background: rgba(127, 29, 29, .55) }
+.orion-chip--warn { color: #fde68a; border-color: rgba(245, 158, 11, .5); background: rgba(120, 53, 15, .5) }
 .orion-chip i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--dot, #64748b) }
 
 /* compact service node (replaces the big default boxes) */
 .orion-svc {
-  --c: #475569; --g: rgba(71, 85, 105, 0);
+  --c: #475569;
   position: relative; display: flex; align-items: center; gap: 9px;
-  width: 176px; height: 42px; padding: 0 10px; border-radius: 12px; cursor: pointer;
+  width: 176px; height: 42px; padding: 0 10px; border-radius: 10px; cursor: pointer;
   color: #e2e8f0; border: 1px solid var(--c);
-  background: linear-gradient(180deg, rgba(30, 41, 59, .96), rgba(15, 23, 42, .96));
-  box-shadow: 0 0 14px var(--g), 0 4px 8px -4px rgba(0, 0, 0, .6);
-  transition: transform .15s var(--orion-ease), box-shadow .2s, border-color .2s;
+  background: #0f172a;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, .45);
+  transition: transform .15s var(--orion-ease), border-color .2s;
 }
-.orion-svc:hover { transform: translateY(-1px) scale(1.03) }
+.orion-svc:hover { transform: translateY(-1px) }
 .orion-svc[data-selected] { outline: 2px solid rgba(96, 165, 250, .85); outline-offset: 2px }
-.orion-svc[data-level="1"] { --c: #10b981; --g: rgba(16, 185, 129, .22) }
-.orion-svc[data-level="2"] { --c: #f59e0b; --g: rgba(245, 158, 11, .32) }
-.orion-svc[data-level="3"] { --c: #ef4444; --g: rgba(239, 68, 68, .5) }
+.orion-svc[data-level="1"] { --c: #10b981 }
+.orion-svc[data-level="2"] { --c: #f59e0b }
+.orion-svc[data-level="3"] { --c: #ef4444 }
 .orion-svc__dot { position: relative; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--c) }
 .orion-svc[data-level="2"] .orion-svc__dot::after, .orion-svc[data-level="3"] .orion-svc__dot::after {
   content: ''; position: absolute; inset: 0; border-radius: 50%; background: var(--c);
@@ -143,6 +126,11 @@
 ::-webkit-scrollbar-thumb:hover { background: #475569 }
 
 :focus-visible { outline: 2px solid rgba(96, 165, 250, .85); outline-offset: 2px; border-radius: 4px }
+
+@media (forced-colors: active) {
+  .orion-svc, .orion-chip { border: 1px solid ButtonBorder }
+  :focus-visible, .orion-svc[data-selected] { outline: 2px solid Highlight }
+}
 
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important }

@@ -9,9 +9,16 @@
   --color-warning: #f59e0b;
   --color-success: #10b981;
 
+  --font-display:
+    "Segoe UI Variable Display", "Segoe UI", ui-sans-serif, system-ui,
+    -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
   --font-sans:
     ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
     Roboto, sans-serif;
+}
+
+:root {
+  color-scheme: dark;
 }
 
 body {
@@ -19,5 +26,11 @@ body {
   background-color: var(--color-background);
   color: #f3f4f6;
   font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
   overflow-x: hidden;
+}
+
+.font-display {
+  font-family: var(--font-display);
 }

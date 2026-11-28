@@ -48,7 +48,7 @@ export const Combo: React.FC<Props> = ({ value, onChange, options, placeholder, 
         <ChevronDown className={`w-3.5 h-3.5 transition-transform ${open ? 'rotate-180' : ''}`} />
       </button>
       {open && (
-        <ul role="listbox" className="absolute z-20 mt-1 max-h-48 w-full overflow-y-auto rounded-md border border-border bg-black/95 shadow-xl backdrop-blur-sm">
+        <ul role="listbox" className="absolute z-20 mt-1 max-h-48 w-full overflow-y-auto rounded-md border border-slate-700 bg-surface shadow-lg">
           {shown.length === 0 ? (
             <li className="px-2.5 py-2 text-[11px] text-gray-500">{emptyText ?? 'Nothing discovered yet. Type a value.'}</li>
           ) : shown.map((o) => (

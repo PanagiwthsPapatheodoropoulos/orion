@@ -330,10 +330,10 @@ export default function App() {
   return (
     <LiveContext.Provider value={liveValue}>
     <div className="flex h-screen w-screen bg-background text-gray-100 flex-col">
-      <header className="orion-glass relative z-20 h-14 shrink-0 border-b border-border px-6 flex items-center justify-between">
+      <header className="orion-topbar relative z-20 h-14 shrink-0 border-b border-border px-6 flex items-center justify-between">
         <div className="flex items-center gap-3">
-          <span className="orion-logo"><Activity className="w-6 h-6 text-primary" /></span>
-          <span className="font-bold text-lg tracking-wider bg-linear-to-r from-white to-blue-300 bg-clip-text text-transparent">
+          <span className="orion-logo"><Activity className="w-6 h-6 text-primary" aria-hidden="true" /></span>
+          <span className="font-display font-semibold text-lg tracking-tight text-slate-100">
             {runtimeConfig?.appName ?? 'ORION'}
           </span>
         </div>
@@ -342,7 +342,7 @@ export default function App() {
           {/* Active Scope Pill */}
           {activeProjectScope && (
             <div className="flex items-center gap-1.5 bg-primary/15 border border-primary/40 text-primary px-2.5 py-1 rounded-lg text-xs font-mono">
-              <Target className="w-3.5 h-3.5 text-primary animate-pulse" />
+              <Target className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
               <span>Project: <strong>{activeProjectScope}</strong></span>
               <button
                 onClick={() => setActiveProjectScope(null)}

@@ -89,7 +89,7 @@ const ACTION_CARDS: {
 const SOURCE_STYLE: Record<string, string> = {
   OpenAPI: 'border-emerald-700 text-emerald-300',
   Static: 'border-sky-700 text-sky-300',
-  Proxy: 'border-violet-700 text-violet-300',
+  Proxy: 'border-cyan-700 text-cyan-300',
   Live: 'border-amber-700 text-amber-300',
 };
 const SOURCE_HELP: Record<string, string> = {
@@ -445,7 +445,7 @@ export const TelemetryStudioModal: React.FC<TelemetryStudioModalProps> = ({
         <div className="px-6 py-4 border-t border-border bg-surface/50 flex items-center justify-between">
           <div className="text-xs font-mono">
             {isStreaming ? (
-              <span className="text-emerald-400 flex items-center gap-1.5 font-semibold animate-pulse">
+              <span className="text-emerald-400 flex items-center gap-1.5 font-semibold">
                 <span className="w-2 h-2 rounded-full bg-emerald-400" />
                 Streaming {selectedCard.scenario} ({streamCountdown}s left)
               </span>
