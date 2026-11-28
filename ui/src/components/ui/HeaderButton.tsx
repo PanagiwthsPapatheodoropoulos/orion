@@ -1,29 +1,28 @@
 import React from 'react';
 
-const TONES = {
-  neutral: 'border-border text-gray-200 hover:border-gray-400 hover:bg-white/5',
-  blue: 'border-blue-500/40 text-blue-300 bg-blue-500/10 hover:border-blue-400 hover:bg-blue-500/20',
-  emerald: 'border-emerald-500/40 text-emerald-300 bg-emerald-500/10 hover:border-emerald-400 hover:bg-emerald-500/20',
-  primary: 'border-primary/40 text-primary bg-primary/10 hover:border-primary hover:bg-primary/20',
-} as const;
-
 interface Props {
-  icon: React.ReactNode;
+  icon?: React.ReactNode;
   label: string;
   onClick: () => void;
   title?: string;
-  tone?: keyof typeof TONES;
+  tone?: 'neutral' | 'blue' | 'emerald' | 'primary';
+  badge?: number;
 }
 
-export const HeaderButton: React.FC<Props> = ({ icon, label, onClick, title, tone = 'neutral' }) => (
+export const HeaderButton: React.FC<Props> = ({ icon, label, onClick, title, badge }) => (
   <button
     type="button"
     onClick={onClick}
     title={title ?? label}
-    aria-label={label}
-    className={`orion-glow flex items-center gap-1.5 rounded-lg border px-2.5 xl:px-3 py-1.5 text-xs font-bold transition-all duration-150 active:scale-95 cursor-pointer ${TONES[tone]}`}
+    aria-label={badge !== undefined ? `${label} (${badge})` : label}
+    className="flex items-center gap-1.5 rounded-md border border-transparent px-2.5 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:border-slate-700 hover:bg-slate-800/80 hover:text-slate-100 cursor-pointer whitespace-nowrap"
   >
-    {icon}
-    <span className="hidden xl:inline">{label}</span>
+    {icon && <span className="text-slate-400" aria-hidden="true">{icon}</span>}
+    <span>{label}</span>
+    {badge !== undefined && (
+      <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+        {badge}
+      </span>
+    )}
   </button>
 );

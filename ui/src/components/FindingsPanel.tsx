@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bug, Gauge, Server, Package, Monitor, CheckCircle2, ClipboardList, Check, Copy } from 'lucide-react';
+import { Check, CheckCircle2 } from 'lucide-react';
 import { apiRequest } from '../api/client';
 import { Finding, FindingView, FINDINGS_KEY, RUNTIME_TYPES, SEVERITY_ACCENT, SEVERITY_STYLE, TYPE_META, VIEWS, fetchFindings, statusLabel, timeAgo } from '../lib/findings';
 import { useLive } from '../hooks/useLive';
@@ -10,13 +10,13 @@ import { copyText, downloadText } from '../lib/clipboard';
 
 type Filter = 'all' | 'performance' | 'silent' | 'infra' | 'deps' | 'frontend';
 
-const FILTERS: { id: Filter; label: string; icon: React.ReactNode }[] = [
-  { id: 'all', label: 'All', icon: null },
-  { id: 'performance', label: 'Perf', icon: <Gauge className="w-3 h-3" /> },
-  { id: 'silent', label: 'Bugs', icon: <Bug className="w-3 h-3" /> },
-  { id: 'infra', label: 'Infra', icon: <Server className="w-3 h-3" /> },
-  { id: 'deps', label: 'Deps', icon: <Package className="w-3 h-3" /> },
-  { id: 'frontend', label: 'UI', icon: <Monitor className="w-3 h-3" /> },
+const FILTERS: { id: Filter; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'performance', label: 'Perf' },
+  { id: 'silent', label: 'Bugs' },
+  { id: 'infra', label: 'Infra' },
+  { id: 'deps', label: 'Deps' },
+  { id: 'frontend', label: 'UI' },
 ];
 
 const SEVERITIES = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'] as const;
@@ -148,10 +148,14 @@ export const FindingsPanel: React.FC<Props> = ({ enabled, scope, prefixMatch, fo
 
   return (
     <div className="space-y-3">
-      <div className="flex gap-1 text-[11px] font-mono">
+      <div className="flex gap-1 text-[11px] font-medium">
         {VIEWS.map((v) => (
           <button key={v.id} type="button" onClick={() => setView(v.id)}
-            className={`px-2 py-0.5 rounded cursor-pointer ${view === v.id ? 'bg-primary text-white font-bold' : 'bg-background border border-border text-gray-400 hover:text-white'}`}>
+            className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+              view === v.id
+                ? 'bg-slate-800 text-slate-100 border border-slate-700'
+                : 'border border-transparent text-slate-400 hover:text-slate-100 hover:bg-slate-800/50'
+            }`}>
             {v.label}
           </button>
         ))}
@@ -163,41 +167,42 @@ export const FindingsPanel: React.FC<Props> = ({ enabled, scope, prefixMatch, fo
         <p className="text-[10px] text-gray-500">Findings you marked as resolved. They reopen if the problem returns.</p>
       )}
 
-      <div role="tablist" className="grid grid-cols-6 border-b border-border">
+      <div role="tablist" aria-label="Finding categories" className="grid grid-cols-6 border-b border-border">
         {FILTERS.map((x) => {
           const c = tabCounts[x.id];
           const active = filter === x.id;
           return (
             <button
               key={x.id} type="button" role="tab" aria-selected={active} onClick={() => setFilter(x.id)}
-              className={`flex flex-col items-center gap-0.5 py-1.5 text-[11px] font-semibold border-b-2 -mb-px transition cursor-pointer ${
-                active ? 'border-primary text-white' : 'border-transparent text-gray-500 hover:text-gray-200'}`}
+              className={`flex flex-col items-center gap-0.5 py-1.5 text-[11px] font-medium border-b-2 -mb-px transition-colors cursor-pointer ${
+                active ? 'border-blue-400 text-slate-100' : 'border-transparent text-slate-400 hover:text-slate-200'}`}
             >
-              <span className="flex items-center gap-1">{x.icon}{x.label}</span>
+              <span>{x.label}</span>
               <span className="flex items-center gap-1 font-mono text-[10px]">
-                {c.total}
-                {c.urgent > 0 && <span className="px-1 rounded bg-red-600 text-white text-[9px]">{c.urgent}</span>}
+                <span>{c.total}</span>
+                {c.urgent > 0 && <span className="h-1.5 w-1.5 rounded-full bg-red-500" title={`${c.urgent} high/critical`} aria-hidden="true" />}
               </span>
             </button>
           );
         })}
       </div>
 
-      <div className="flex gap-2">
+      <div className="flex gap-1.5">
         <input
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search findings…"
-          className="flex-1 min-w-0 bg-background border border-border rounded px-2 py-1 text-[11px] text-white font-mono focus:border-primary focus:outline-hidden"
+          placeholder="Filter findings…"
+          aria-label="Filter findings"
+          className="flex-1 min-w-0 bg-background border border-slate-700 rounded-md px-2.5 py-1 text-[11px] text-slate-100 placeholder:text-slate-500 focus:border-blue-400 focus:outline-hidden"
         />
         <button
           type="button"
           onClick={copyReport}
           disabled={data.length === 0}
           title="Copy a markdown report with every open finding and its fixes (paste it into your editor or an AI assistant)"
-          className="flex items-center gap-1 text-[11px] px-2 py-1 rounded border border-border text-gray-300 hover:text-white disabled:opacity-40 cursor-pointer"
+          className="flex items-center gap-1 text-[11px] px-2.5 py-1 rounded-md border border-slate-700 bg-background text-slate-300 hover:text-white hover:border-slate-600 disabled:opacity-40 cursor-pointer whitespace-nowrap"
         >
-          {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <ClipboardList className="w-3 h-3" />}
+          {copied && <Check className="w-3 h-3 text-emerald-400" aria-hidden="true" />}
           {copied ? 'Copied' : 'Report'}
         </button>
         <button
@@ -205,10 +210,10 @@ export const FindingsPanel: React.FC<Props> = ({ enabled, scope, prefixMatch, fo
           onClick={copyAll}
           disabled={copyingAll}
           title="Copy EVERYTHING for an AI assistant: all findings with evidence and fixes, incidents, topology, thresholds and vulnerable dependencies"
-          className="flex items-center gap-1 text-[11px] px-2 py-1 rounded border border-primary/50 text-primary hover:border-primary disabled:opacity-40 cursor-pointer"
+          className="flex items-center gap-1 text-[11px] px-2.5 py-1 rounded-md border border-slate-700 bg-background text-slate-200 hover:text-white hover:border-slate-500 disabled:opacity-40 cursor-pointer whitespace-nowrap"
         >
-          {copiedAll ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-          {copyingAll ? 'Building...' : copiedAll ? 'Copied' : 'Copy all for AI'}
+          {copiedAll && <Check className="w-3 h-3 text-emerald-400" aria-hidden="true" />}
+          {copyingAll ? 'Building…' : copiedAll ? 'Copied' : 'Copy for AI'}
         </button>
       </div>
 

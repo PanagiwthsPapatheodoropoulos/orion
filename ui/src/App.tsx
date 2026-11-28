@@ -18,7 +18,7 @@ import { HeaderButton } from './components/ui/HeaderButton';
 import { EmptyState, ErrorState, Skeleton } from './components/ui/States';
 import { LoginPage } from './pages/LoginPage';
 import { layoutGraph } from './lib/layout';
-import { Activity, Wifi, WifiOff, LogOut, UserCheck, Zap, Terminal, FolderGit2, Target, X, Bug, SlidersHorizontal, AlertTriangle, CheckCircle2, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Activity, LogOut, X, AlertTriangle, CheckCircle2, ChevronLeft, ChevronRight } from 'lucide-react';
 import { FindingsPanel } from './components/FindingsPanel';
 import { FindingDrawer } from './components/FindingDrawer';
 const SettingsModal = lazy(() => import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })));
@@ -330,73 +330,92 @@ export default function App() {
   return (
     <LiveContext.Provider value={liveValue}>
     <div className="flex h-screen w-screen bg-background text-gray-100 flex-col">
-      <header className="orion-topbar relative z-20 h-14 shrink-0 border-b border-border px-6 flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <span className="orion-logo"><Activity className="w-6 h-6 text-primary" aria-hidden="true" /></span>
-          <span className="font-display font-semibold text-lg tracking-tight text-slate-100">
-            {runtimeConfig?.appName ?? 'ORION'}
-          </span>
-        </div>
+      <header className="orion-topbar relative z-20 h-13 shrink-0 border-b border-border px-5 flex items-center justify-between gap-4">
+        <div className="flex items-center gap-4 min-w-0">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <span className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-700 bg-slate-900 text-blue-400">
+              <Activity className="w-4 h-4" aria-hidden="true" />
+            </span>
+            <span className="font-display font-semibold text-base tracking-tight text-slate-100 whitespace-nowrap">
+              {runtimeConfig?.appName ?? 'ORION'}
+            </span>
+          </div>
 
-        <div className="flex items-center gap-3 text-xs font-semibold">
-          {/* Active Scope Pill */}
+          <span className="hidden md:block h-4 w-px bg-slate-800 shrink-0" aria-hidden="true" />
+
+          <nav aria-label="Workspace navigation" className="flex items-center gap-1 overflow-x-auto">
+            <HeaderButton
+              label="Projects"
+              badge={projects.length}
+              title="Projects catalog and repositories"
+              onClick={() => { setHubTab(isAdmin && projects.length === 0 ? 'add' : 'projects'); setIsProjectsOpen(true); }}
+            />
+            {canOperate && (
+              <HeaderButton
+                label="Logs"
+                title="Read container logs"
+                onClick={() => { setInitialLogFilter(activeProjectScope ?? undefined); setIsLogsOpen(true); }}
+              />
+            )}
+            {canOperate && runtimeConfig?.telemetryStudio !== false && (
+              <HeaderButton
+                label="Telemetry Studio"
+                title="Open the Telemetry Traffic Studio"
+                onClick={() => { setTelemetryPrefill(null); setIsStudioOpen(true); }}
+              />
+            )}
+            <HeaderButton
+              label="Settings"
+              title="Alert thresholds and remediation policy"
+              onClick={() => setIsSettingsOpen(true)}
+            />
+          </nav>
+
           {activeProjectScope && (
-            <div className="flex items-center gap-1.5 bg-primary/15 border border-primary/40 text-primary px-2.5 py-1 rounded-lg text-xs font-mono">
-              <Target className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
-              <span>Project: <strong>{activeProjectScope}</strong></span>
+            <div className="flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-xs font-mono text-slate-200 shrink-0">
+              <span className="text-slate-400">Scope:</span>
+              <strong>{activeProjectScope}</strong>
               <button
+                type="button"
                 onClick={() => setActiveProjectScope(null)}
-                className="hover:text-white ml-1 p-0.5 rounded cursor-pointer"
+                className="text-slate-400 hover:text-white ml-0.5 p-0.5 rounded cursor-pointer"
                 title="Clear project scope filter"
+                aria-label="Clear project scope filter"
               >
-                <X className="w-3 h-3" />
+                <X className="w-3 h-3" aria-hidden="true" />
               </button>
             </div>
           )}
+        </div>
 
-          <HeaderButton tone="neutral" icon={<SlidersHorizontal className="w-3.5 h-3.5" />} label="Settings"
-            title="Alert thresholds and remediation policy" onClick={() => setIsSettingsOpen(true)} />
-
-          <HeaderButton tone="blue" icon={<FolderGit2 className="w-3.5 h-3.5" />} label={`Projects & Apps (${projects.length})`}
-            title="Projects catalog and repositories"
-            onClick={() => { setHubTab(isAdmin && projects.length === 0 ? 'add' : 'projects'); setIsProjectsOpen(true); }} />
-
-          {canOperate && (
-            <HeaderButton tone="emerald" icon={<Terminal className="w-3.5 h-3.5" />} label="Container Logs"
-              title="Read container logs"
-              onClick={() => { setInitialLogFilter(activeProjectScope ?? undefined); setIsLogsOpen(true); }} />
-          )}
-
-          {canOperate && runtimeConfig?.telemetryStudio !== false && (
-            <HeaderButton tone="primary" icon={<Zap className="w-3.5 h-3.5 text-amber-400" />} label="Telemetry Studio"
-              title="Open the Telemetry Traffic Studio"
-              onClick={() => { setTelemetryPrefill(null); setIsStudioOpen(true); }} />
-          )}
-
+        <div className="flex items-center gap-3 text-xs shrink-0">
           {downDeps.length > 0 && (
-            <span className="flex items-center gap-1.5 text-red-400 bg-red-950/40 border border-red-800/50 px-2 py-1 rounded-md"
+            <span className="flex items-center gap-1.5 text-red-300 bg-red-950 border border-red-800 px-2.5 py-1 rounded-md text-[11px] font-medium"
               title="ingestion-core cannot reach these dependencies">
-              <AlertTriangle className="w-3.5 h-3.5" /> {downDeps.join(', ').toUpperCase()} DOWN
+              <AlertTriangle className="w-3.5 h-3.5 text-red-400" aria-hidden="true" /> {downDeps.join(', ').toUpperCase()} down
             </span>
           )}
-          <TelemetryBadge lastSpanAt={systemStatus?.lastSpanAt ?? null} serverNow={systemStatus?.now ?? 0} fetchedAt={statusFetchedAt} />
-          <span className="flex items-center gap-1.5 text-gray-300">
-            {connected ? <Wifi className="w-4 h-4 text-emerald-400" /> : <WifiOff className="w-4 h-4 text-red-400" />}
-            {connected ? 'LIVE FEED ACTIVE' : 'DISCONNECTED'}
-          </span>
+          <TelemetryBadge
+            connected={connected}
+            lastSpanAt={systemStatus?.lastSpanAt ?? null}
+            serverNow={systemStatus?.now ?? 0}
+            fetchedAt={statusFetchedAt}
+          />
 
-          <span className="flex items-center gap-1.5 bg-background border border-border px-2.5 py-1 rounded-md text-gray-200">
-            <UserCheck className="w-3.5 h-3.5 text-primary" />
-            <span>{user.username}</span>
-          </span>
+          <span className="h-4 w-px bg-slate-800" aria-hidden="true" />
 
-          <button
-            onClick={handleLogout}
-            className="flex items-center gap-1 text-gray-400 hover:text-red-400 transition cursor-pointer p-1 rounded"
-            title="Sign out of ORION"
-          >
-            <LogOut className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-medium text-slate-300">{user.username}</span>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="flex items-center justify-center rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-red-300 transition-colors cursor-pointer"
+              title="Sign out of ORION"
+              aria-label="Sign out of ORION"
+            >
+              <LogOut className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
         </div>
       </header>
 
@@ -447,19 +466,27 @@ export default function App() {
               <button onClick={() => setFocusService(null)} className="cursor-pointer hover:text-white"><X className="w-3 h-3" /></button>
             </div>
           )}
-          <div className="flex mb-3 rounded-lg border border-border overflow-hidden text-xs font-bold">
+          <div className="grid grid-cols-2 mb-3 rounded-md border border-slate-800 bg-background p-1 gap-1 text-xs font-medium">
             <button
+              type="button"
               onClick={() => setSidebarTab('incidents')}
-              className={`flex-1 py-1.5 transition cursor-pointer ${sidebarTab === 'incidents' ? 'bg-primary text-white' : 'text-gray-400 hover:text-white'}`}
+              aria-pressed={sidebarTab === 'incidents'}
+              className={`py-1.5 rounded transition-colors cursor-pointer ${sidebarTab === 'incidents' ? 'bg-slate-800 text-slate-100 border border-slate-700' : 'text-slate-400 hover:text-slate-100 border border-transparent'}`}
             >
               Incidents ({displayedIncidents.length})
             </button>
             <button
+              type="button"
               onClick={() => setSidebarTab('findings')}
-              className={`flex-1 py-1.5 transition flex items-center justify-center gap-1.5 cursor-pointer ${sidebarTab === 'findings' ? 'bg-primary text-white' : 'text-gray-400 hover:text-white'}`}
+              aria-pressed={sidebarTab === 'findings'}
+              className={`py-1.5 rounded transition-colors flex items-center justify-center gap-1.5 cursor-pointer ${sidebarTab === 'findings' ? 'bg-slate-800 text-slate-100 border border-slate-700' : 'text-slate-400 hover:text-slate-100 border border-transparent'}`}
             >
-              <Bug className="w-3 h-3" /> Findings ({visibleFindings.length}{focusService ? ` of ${scopedFindings.length}` : ''})
-              {urgentFindings > 0 && <span className="px-1 rounded bg-red-600 text-white text-[9px]">{urgentFindings}</span>}
+              <span>Findings ({visibleFindings.length}{focusService ? ` / ${scopedFindings.length}` : ''})</span>
+              {urgentFindings > 0 && (
+                <span className="px-1.5 py-0.5 rounded bg-red-950 border border-red-800 text-red-300 font-mono text-[10px]">
+                  {urgentFindings}
+                </span>
+              )}
             </button>
           </div>
 
@@ -476,10 +503,10 @@ export default function App() {
             />
           ) : (
             <div className="space-y-3">
-              <div className="flex gap-1 text-[11px] font-mono">
+              <div className="flex gap-1 text-[11px] font-medium">
                 {(['active', 'resolved', 'auto'] as const).map((v) => (
                   <button key={v} type="button" onClick={() => setIncidentView(v)}
-                    className={`px-2 py-0.5 rounded cursor-pointer ${incidentView === v ? 'bg-primary text-white font-bold' : 'bg-background border border-border text-gray-400 hover:text-white'}`}>
+                    className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${incidentView === v ? 'bg-slate-800 text-slate-100 border border-slate-700' : 'border border-transparent text-slate-400 hover:text-slate-100 hover:bg-slate-800/50'}`}>
                     {v === 'active' ? 'Active' : v === 'resolved' ? 'Resolved' : 'Auto-closed'}
                   </button>
                 ))}

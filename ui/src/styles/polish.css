@@ -78,13 +78,8 @@
 .orion-svc[data-level="2"] { --c: #f59e0b }
 .orion-svc[data-level="3"] { --c: #ef4444 }
 .orion-svc__dot { position: relative; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--c) }
-.orion-svc[data-level="2"] .orion-svc__dot::after, .orion-svc[data-level="3"] .orion-svc__dot::after {
-  content: ''; position: absolute; inset: 0; border-radius: 50%; background: var(--c);
-  animation: orion-ring 1.8s ease-out infinite;
-}
 .orion-svc__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 700 11.5px/1.25 ui-monospace, SFMono-Regular, Menlo, monospace }
 .orion-svc__meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 500 9.5px/1.25 ui-monospace, SFMono-Regular, Menlo, monospace; color: #94a3b8 }
-.orion-svc__icon { flex: none; width: 14px; height: 14px; color: #64748b }
 .react-flow__handle.orion-handle { opacity: 0; width: 2px; height: 2px; min-width: 0; min-height: 0; border: 0 }
 
 /* collapsible side panel handle */
