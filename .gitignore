@@ -114,6 +114,14 @@ yarn-error.log*
 pnpm-debug.log*
 
 # IDEs, Editors & OS Files
+.classpath
+.project
+.factorypath
+.settings/
+**/.classpath
+**/.project
+**/.factorypath
+**/.settings/
 .idea/
 **/.idea/
 *.iml
