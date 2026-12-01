@@ -54,11 +54,11 @@ public class AuthorizationServerConfig {
     @Bean
     @Order(Ordered.HIGHEST_PRECEDENCE)
     public SecurityFilterChain authorizationServerSecurityFilterChain(HttpSecurity http) throws Exception {
-        OAuth2AuthorizationServerConfiguration.applyDefaultSecurity(http);
-        http.getConfigurer(OAuth2AuthorizationServerConfigurer.class)
-                .oidc(Customizer.withDefaults()); // Enable OpenID Connect 1.0
-
+        OAuth2AuthorizationServerConfigurer authServer = OAuth2AuthorizationServerConfigurer.authorizationServer();
         http
+                .securityMatcher(authServer.getEndpointsMatcher())
+                .with(authServer, as -> as.oidc(Customizer.withDefaults())) // Enable OpenID Connect 1.0
+                .authorizeHttpRequests(a -> a.anyRequest().authenticated())
                 // Redirect unauthenticated requests to login endpoint
                 .exceptionHandling(exceptions -> exceptions
                         .defaultAuthenticationEntryPointFor(
@@ -124,17 +124,38 @@ public class AuthorizationServerConfig {
      * JWKS Source:
      * Exposes 2048-bit RSA Key Pair via Nimbus JOSE at /.well-known/jwks.json for token verification.
      */
+    /** PKCS#8 DER, base64. Create: openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -outform DER | base64 -w0 */
+    @Value("${orion.oauth2.rsa-private-key-base64:}")
+    private String rsaPrivateKeyBase64;
+
+    /** Only for tests / a single throw-away replica: every replica would otherwise sign with a different key. */
+    @Value("${orion.oauth2.allow-ephemeral-key:false}")
+    private boolean allowEphemeralKey;
+
     @Bean
     public JWKSource<SecurityContext> jwkSource() {
-        KeyPair keyPair = generateRsaKey();
-        RSAPublicKey publicKey = (RSAPublicKey) keyPair.getPublic();
-        RSAPrivateKey privateKey = (RSAPrivateKey) keyPair.getPrivate();
-        RSAKey rsaKey = new RSAKey.Builder(publicKey)
-                .privateKey(privateKey)
-                .keyID(UUID.randomUUID().toString())
-                .build();
-        JWKSet jwkSet = new JWKSet(rsaKey);
-        return new ImmutableJWKSet<>(jwkSet);
+        try {
+            RSAKey rsaKey;
+            if (!rsaPrivateKeyBase64.isBlank()) {
+                java.security.KeyFactory kf = java.security.KeyFactory.getInstance("RSA");
+                java.security.interfaces.RSAPrivateCrtKey priv = (java.security.interfaces.RSAPrivateCrtKey) kf.generatePrivate(
+                        new java.security.spec.PKCS8EncodedKeySpec(java.util.Base64.getMimeDecoder().decode(rsaPrivateKeyBase64.trim())));
+                RSAPublicKey pub = (RSAPublicKey) kf.generatePublic(
+                        new java.security.spec.RSAPublicKeySpec(priv.getModulus(), priv.getPublicExponent()));
+                rsaKey = new RSAKey.Builder(pub).privateKey(priv).keyIDFromThumbprint().build();   // same kid on every replica
+            } else if (allowEphemeralKey) {
+                KeyPair kp = generateRsaKey();
+                rsaKey = new RSAKey.Builder((RSAPublicKey) kp.getPublic()).privateKey((RSAPrivateKey) kp.getPrivate())
+                        .keyIDFromThumbprint().build();
+            } else {
+                throw new IllegalStateException("orion.oauth2.rsa-private-key-base64 (ORION_OAUTH2_RSA_PRIVATE_KEY_BASE64) is required when OAuth2 is enabled");
+            }
+            return new ImmutableJWKSet<>(new JWKSet(rsaKey));
+        } catch (IllegalStateException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException("Invalid OAuth2 signing key", e);
+        }
     }
 
     private static KeyPair generateRsaKey() {

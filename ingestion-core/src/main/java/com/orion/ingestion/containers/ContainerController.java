@@ -2,6 +2,8 @@ package com.orion.ingestion.containers;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import com.orion.ingestion.audit.Auditable;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
@@ -47,30 +49,33 @@ public class ContainerController {
     private final ProjectRepository projects;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
 
-    private volatile Set<String> connectedCache = Set.of();
-    private volatile long connectedAt;
+    private final Cache<String, Set<String>> connectedCache =
+            Caffeine.newBuilder().expireAfterWrite(Duration.ofSeconds(5)).maximumSize(500).build();
 
     private static String norm(String s) {
         return s == null ? "" : s.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_-]", "");
     }
 
-    /** Compose projects registered through Connect. Nothing else is shown, whatever else runs on this Docker host. */
-    private Set<String> connected() {
-        long now = System.currentTimeMillis();
-        if (now - connectedAt > 5_000) {
+    private static boolean isAdmin(Authentication auth) {
+        return auth != null && auth.getAuthorities().stream().anyMatch(a -> "ROLE_ADMIN".equals(a.getAuthority()));
+    }
+
+    /** Compose projects the CALLER registered (admins: all). Another tenant's containers are never listed or readable. */
+    private Set<String> connected(Authentication auth) {
+        boolean admin = isAdmin(auth);
+        String user = auth == null ? "" : auth.getName();
+        return connectedCache.get((admin ? "A:" : "U:") + user, k -> {
             Set<String> s = new HashSet<>();
-            projects.findAll().forEach(p -> s.add(norm(p.getName())));
-            connectedCache = s;
-            connectedAt = now;
-        }
-        return connectedCache;
+            (admin ? projects.findAll() : projects.findByOwnerUsername(user)).forEach(p -> s.add(norm(p.getName())));
+            return s;
+        });
     }
 
     /** all=true is an explicit opt-in to look beyond the connected apps, and only an admin may use it. */
     private boolean visible(String project, boolean all, Authentication auth) {
         if (hidden(project)) return false;
-        if (all && auth != null && auth.getAuthorities().stream().anyMatch(a -> "ROLE_ADMIN".equals(a.getAuthority()))) return true;
-        return !project.isEmpty() && connected().contains(norm(project));
+        if (all && isAdmin(auth)) return true;
+        return !project.isEmpty() && connected(auth).contains(norm(project));
     }
 
     @GetMapping

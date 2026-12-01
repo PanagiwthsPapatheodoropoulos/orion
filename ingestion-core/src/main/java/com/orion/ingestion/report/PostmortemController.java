@@ -1,6 +1,11 @@
 package com.orion.ingestion.report;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.orion.ingestion.auth.ServiceAccess;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -17,12 +22,17 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.Locale;
+import java.util.Set;
 
 @Tag(name = "Reports", description = "Reliability reports built from the incident lakehouse")
 @RestController
 @RequestMapping("/api/reports")
+@RequiredArgsConstructor
 public class PostmortemController {
 
+    private final ObjectMapper mapper;
+    private final ServiceAccess access;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
 
     @Value("${orion.rca.base-url:http://rca-worker:8000}") private String rcaBase;
@@ -44,7 +54,17 @@ public class PostmortemController {
             if (res.statusCode() != 200) {
                 throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "RCA worker answered HTTP " + res.statusCode());
             }
-            return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).body(res.body());
+            String body = res.body();
+            Set<String> allowed = access.allowed();
+            if (allowed != null) {   // the lakehouse is global: a tenant only gets rows about its own services
+                JsonNode rows = mapper.readTree(body);
+                ArrayNode kept = mapper.createArrayNode();
+                for (JsonNode r : rows) {
+                    if (allowed.contains(r.path("root_cause_service").asText("").toLowerCase(Locale.ROOT))) kept.add(r);
+                }
+                body = mapper.writeValueAsString(kept);
+            }
+            return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).body(body);
         } catch (IOException e) {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "RCA worker unreachable");
         } catch (InterruptedException e) {

@@ -4,6 +4,9 @@ updates:
     directory: /ingestion-core
     schedule: { interval: weekly }
     open-pull-requests-limit: 5
+    ignore:   # Spring Boot majors are migrations, not bumps (Boot 4.x needs code changes)
+      - { dependency-name: "org.springframework.boot:*", update-types: ["version-update:semver-major"] }
+      - { dependency-name: "org.springframework.security:*", update-types: ["version-update:semver-major"] }
     cooldown: { default-days: 7, semver-major-days: 14 }
     groups:
       aws-sdk: { patterns: ["software.amazon.awssdk:*"] }

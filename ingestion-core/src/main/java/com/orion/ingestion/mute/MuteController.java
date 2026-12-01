@@ -1,6 +1,7 @@
 package com.orion.ingestion.mute;
 
 import com.orion.ingestion.audit.Auditable;
+import com.orion.ingestion.auth.ServiceAccess;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.redis.core.Cursor;
@@ -27,18 +28,22 @@ public class MuteController {
     private static final int MAX_MINUTES = 24 * 60;
 
     private final StringRedisTemplate redis;
+    private final ServiceAccess access;
 
     public record MuteRequest(String service, Integer minutes, String reason) {}
 
     @GetMapping
     public List<Map<String, Object>> list() {
         List<Map<String, Object>> out = new ArrayList<>();
+        Set<String> allowed = access.allowed();
         try (Cursor<String> keys = redis.scan(ScanOptions.scanOptions().match(PREFIX + "*").count(200).build())) {
             while (keys.hasNext() && out.size() < 200) {
                 String key = keys.next();
                 Long ttl = redis.getExpire(key);
                 if (ttl == null || ttl == -2L) continue;   // expired between SCAN and TTL: never list a dead window
-                out.add(Map.of("service", key.substring(PREFIX.length()),
+                String name = key.substring(PREFIX.length());
+                if (allowed != null && !allowed.contains(name.toLowerCase(Locale.ROOT))) continue;
+                out.add(Map.of("service", name,
                         "secondsLeft", ttl,
                         "reason", Objects.toString(redis.opsForValue().get(key), "")));
             }
@@ -57,6 +62,9 @@ public class MuteController {
         if ("*".equals(svc) && !isAdmin(auth)) {
             return ResponseEntity.status(403).body(Map.of("error", "Only an admin can mute every service"));
         }
+        if (!access.permits(svc)) {
+            return ResponseEntity.status(403).body(Map.of("error", "That service is not in one of your projects"));
+        }
         int minutes = req.minutes() == null ? 60 : Math.max(1, Math.min(req.minutes(), MAX_MINUTES));
         String reason = req.reason() == null ? "" : req.reason().trim();
         if (reason.length() > 200) reason = reason.substring(0, 200);
@@ -72,6 +80,9 @@ public class MuteController {
         }
         if ("*".equals(service) && !isAdmin(auth)) {
             return ResponseEntity.status(403).body(Map.of("error", "Only an admin can lift the global mute"));
+        }
+        if (!access.permits(service)) {
+            return ResponseEntity.status(403).body(Map.of("error", "That service is not in one of your projects"));
         }
         redis.delete(PREFIX + service);
         return ResponseEntity.ok(Map.of("service", service, "muted", false));

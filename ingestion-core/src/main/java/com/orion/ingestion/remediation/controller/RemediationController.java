@@ -1,6 +1,7 @@
 package com.orion.ingestion.remediation.controller;
 
 import com.orion.ingestion.audit.Auditable;
+import com.orion.ingestion.auth.ServiceAccess;
 import com.orion.ingestion.remediation.service.RemediationService;
 import com.orion.ingestion.remediation.dto.ProposeRequest;
 import com.orion.ingestion.remediation.entity.RemediationActionEntity;
@@ -39,6 +40,7 @@ public class RemediationController {
     private String tableName;
 
     private final RemediationAllowlist allowlist;
+    private final ServiceAccess access;
 
     @Operation(summary = "Trigger remediation action for an open incident against verified target service")
     @ApiResponse(responseCode = "202", description = "Remediation action proposed to Remediation Gate")
@@ -57,6 +59,9 @@ public class RemediationController {
         var item = dynamoDbClient.getItem(b -> b.tableName(tableName)
                 .key(Map.of("incident_id", AttributeValue.fromS(incidentId)))).item();
         if (item == null || item.isEmpty() || item.get("root_cause_service") == null) {
+            return ResponseEntity.status(404).body(Map.of("error", "incident not found"));
+        }
+        if (!ServiceAccess.incidentVisible(item, access.allowed())) {
             return ResponseEntity.status(404).body(Map.of("error", "incident not found"));
         }
         String target = item.get("root_cause_service").s();

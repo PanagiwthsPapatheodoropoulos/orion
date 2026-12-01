@@ -5,6 +5,7 @@ on:
     branches: [main]
     tags: ["v*.*.*"]
   workflow_dispatch:
+# Open a PR first (ci.yml runs the Testcontainers integration tests on Linux): pushing straight to main builds and pushes images.
 
 env:
   REGISTRY: ghcr.io

@@ -33,7 +33,8 @@ public class EnvValidationConfig {
                 throw new IllegalStateException("CRITICAL SECURITY ERROR: ORION_INTERNAL_SHARED_SECRET is invalid in non-dev profile!");
             }
             if (weak(signingKey) || signingKey.equals(jwtSecret)) {
-                throw new IllegalStateException("CRITICAL SECURITY ERROR: ORION_REMEDIATION_SIGNING_KEY must be set and different from ORION_JWT_SECRET in non-dev profile!");
+                throw new IllegalStateException("CRITICAL SECURITY ERROR: ORION_REMEDIATION_SIGNING_KEY must be set explicitly (32+ random chars, not 'change-me...') "
+                        + "and must differ from ORION_JWT_SECRET in a non-dev profile. Add it to .env (see .env.example).");
             }
         }
         // fail closed in EVERY profile: there is no built-in default any more

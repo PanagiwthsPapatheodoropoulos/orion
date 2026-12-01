@@ -29,6 +29,7 @@ public class CookieHandshakeInterceptor implements HandshakeInterceptor {
                 var session = sessions.validate(tokenOpt.get());   // same rules as the REST filter
                 if (session.isPresent()) {
                     attributes.put("username", session.get().username());
+                    attributes.put("role", session.get().role());
                     attributes.put("token", tokenOpt.get());       // re-validated by the sweep: expiry, role change, deletion
                     return true;
                 }

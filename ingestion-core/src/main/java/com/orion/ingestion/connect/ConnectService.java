@@ -10,6 +10,8 @@ import com.orion.ingestion.project.repository.ProjectRepository;
 import com.orion.ingestion.project.service.ProjectService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
@@ -1027,6 +1029,12 @@ public class ConnectService {
 
     // detach
 
+    private static boolean callerIsAdmin() {
+        Authentication a = SecurityContextHolder.getContext().getAuthentication();
+        return a == null || !a.isAuthenticated()
+                || a.getAuthorities().stream().anyMatch(g -> "ROLE_ADMIN".equals(g.getAuthority()));
+    }
+
     /** Removes the generated overlay, then wipes everything ORION knows about the project (row, findings, incidents, topology). */
     public Map<String, Object> forgetProject(Long id) {
         projectService.getProjectById(id);
@@ -1035,7 +1043,7 @@ public class ConnectService {
             throw new IllegalArgumentException("ORION's own stack cannot be forgotten");
         }
         int overlays = 0;
-        if (p.getRepoPath() != null && !p.getRepoPath().isBlank()) {
+        if (callerIsAdmin() && p.getRepoPath() != null && !p.getRepoPath().isBlank()) {
             try {
                 Path dir = resolve(p.getRepoPath());
                 for (Path f : findComposeFiles(dir)) {

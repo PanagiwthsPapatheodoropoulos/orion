@@ -89,10 +89,6 @@ const readCookies = (res) =>
     .map((c) => c.split(';')[0]).filter(Boolean).join('; ');
 
 async function login(ctx) {
-  // local dev stack: /me answers with the admin straight away (no password, no expiry)
-  const me = await fetch(cfg().get('url') + '/api/auth/me').catch(() => null);
-  if (me && me.ok && (await me.json()).bypass) { cookie = readCookies(me); return; }
-
   const password = await ctx.secrets.get('orion.password');
   if (!password) throw new Error('Run "ORION: Set password" first');
   const res = await fetch(cfg().get('url') + '/api/auth/login', {

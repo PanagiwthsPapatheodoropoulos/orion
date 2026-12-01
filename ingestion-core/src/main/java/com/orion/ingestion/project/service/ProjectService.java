@@ -15,7 +15,10 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.Arrays;
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -53,19 +56,56 @@ public class ProjectService {
         }
     }
 
-    /** Returns null when unrestricted (admin), or the set of service names owned by the current user. */
+    /** Returns null when unrestricted (admin), or the project and service names owned by the current user. */
     @Transactional(readOnly = true)
     public Set<String> allowedServicesForCurrentUser() {
         if (isAdmin()) return null;
         String user = currentUsername();
-        if (user == null) return Set.of();
-        return projectRepository.findByOwnerUsername(user).stream()
-                .map(ProjectEntity::getServices)
-                .filter(Objects::nonNull)
-                .flatMap(s -> Arrays.stream(s.split(",")))
-                .map(String::trim)
-                .filter(s -> !s.isEmpty())
-                .collect(Collectors.toSet());
+        return user == null ? Set.of() : allowedServicesFor(user);
+    }
+
+    /** Project names count too: config and dependency findings are filed under the project name. */
+    @Transactional(readOnly = true)
+    public Set<String> allowedServicesFor(String username) {
+        Set<String> out = new HashSet<>();
+        for (ProjectEntity p : projectRepository.findByOwnerUsername(username)) {
+            out.add(p.getName());
+            if (p.getServices() == null) continue;
+            for (String s : p.getServices().split(",")) {
+                String t = s.trim();
+                if (!t.isEmpty()) out.add(t);
+            }
+        }
+        return out;
+    }
+
+    /** A non-admin may not claim a project/service name that another owner already uses (that would grant their findings). */
+    private void assertNotClaimedByOthers(String ownName, Collection<String> services) {
+        if (isAdmin()) return;
+        Set<String> wanted = new HashSet<>();
+        if (ownName != null) wanted.add(ownName.trim().toLowerCase(Locale.ROOT));
+        if (services != null) services.forEach(s -> { if (s != null && !s.isBlank()) wanted.add(s.trim().toLowerCase(Locale.ROOT)); });
+        String me = currentUsername();
+        for (ProjectEntity p : projectRepository.findAll()) {
+            if (Objects.equals(p.getOwnerUsername(), me)) continue;
+            Set<String> taken = new HashSet<>();
+            taken.add(p.getName().toLowerCase(Locale.ROOT));
+            if (p.getServices() != null) {
+                for (String s : p.getServices().split(",")) if (!s.isBlank()) taken.add(s.trim().toLowerCase(Locale.ROOT));
+            }
+            for (String w : wanted) {
+                if (taken.contains(w)) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "A project or service named '" + w + "' is already registered");
+                }
+            }
+        }
+    }
+
+    /** repoPath lets ORION read the mounted workspace: only an admin may point a project at a folder. */
+    private static void requireAdminForRepoPath(String repoPath) {
+        if (!isAdmin() && repoPath != null && !repoPath.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only an administrator can link a project to a workspace folder");
+        }
     }
 
     /** Tells every open browser (and the IDE extension) that the project list changed. Sent AFTER the commit, so a refetch sees the new row. */
@@ -115,6 +155,8 @@ public class ProjectService {
 
     @Transactional
     public ProjectResponse createProject(CreateProjectRequest req) {
+        requireAdminForRepoPath(req.repoPath());
+        assertNotClaimedByOthers(req.name(), req.services());
         if (projectRepository.existsByName(req.name())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Project already exists with name: " + req.name());
         }
@@ -143,6 +185,8 @@ public class ProjectService {
         ProjectEntity entity = projectRepository.findById(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Project not found with id: " + id));
         assertCanAccess(entity);
+        requireAdminForRepoPath(req.repoPath());
+        if (req.services() != null) assertNotClaimedByOthers(entity.getName(), req.services());
 
         if (req.displayName() != null) entity.setDisplayName(req.displayName());
         if (req.description() != null) entity.setDescription(req.description());

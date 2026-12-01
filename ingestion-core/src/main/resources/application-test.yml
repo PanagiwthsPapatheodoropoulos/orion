@@ -19,6 +19,7 @@ orion:
     auto-start: false
   oauth2:
     enabled: true
+    allow-ephemeral-key: true
     worker-client-secret: test-worker-client-secret-minimum-32-chars
   jwt:
     secret: test-secret-minimum-32-characters-long-ok

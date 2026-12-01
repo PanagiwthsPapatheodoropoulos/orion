@@ -3,6 +3,7 @@ package com.orion.ingestion.fixes;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.orion.ingestion.auth.ServiceAccess;
 import com.orion.ingestion.connect.ConnectService;
 import com.orion.ingestion.findings.analysis.Normalizers;
 import com.orion.ingestion.findings.dto.FindingDto;
@@ -85,6 +86,7 @@ public class PatchService {
     private final FindingService findings;
     private final StringRedisTemplate redis;
     private final ObjectMapper mapper;
+    private final ServiceAccess access;
 
     public FixConfig config() {
         return new FixConfig(ai.enabled(), props.applyEnabled(), ai.providerName(), ai.modelName(), props.aiVerify());
@@ -94,6 +96,7 @@ public class PatchService {
             com.github.benmanes.caffeine.cache.Caffeine.newBuilder().expireAfterWrite(Duration.ofSeconds(60)).maximumSize(200).build();
 
     public SourceContext source(Long findingId) {
+        access.require(findings.serviceOf(findingId));   // the cache must never answer for a finding the caller does not own
         // locating walks and reads the project tree: at most once a minute per finding
         return sourceCache.get(findingId, id -> locator.locate(findings.get(id)));
     }
@@ -102,6 +105,7 @@ public class PatchService {
 
     public PatchProposal propose(Long findingId, String mode, String user) {
         FindingDto f = findings.get(findingId);
+        access.require(f.service());
         SourceLocator.ProjectRoot pr = locator.projectFor(f.service())
                 .orElseThrow(() -> new IllegalArgumentException("No connected project owns '" + f.service() + "'. Connect it first."));
         PatchProposal p = "ai".equalsIgnoreCase(mode) ? aiProposal(f, pr) : deterministic(f, pr);

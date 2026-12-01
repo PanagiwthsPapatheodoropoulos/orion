@@ -54,7 +54,7 @@ class ProjectServiceTest {
         assertThat(list.getFirst().name()).isEqualTo("alice-app");
 
         Set<String> allowed = service.allowedServicesForCurrentUser();
-        assertThat(allowed).containsExactlyInAnyOrder("api", "worker");
+        assertThat(allowed).containsExactlyInAnyOrder("alice-app", "api", "worker");
     }
 
     @Test

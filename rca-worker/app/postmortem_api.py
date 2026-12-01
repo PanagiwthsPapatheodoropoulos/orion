@@ -1,5 +1,7 @@
 import hmac
+import logging
 import os
+import re
 import threading
 import time
 from urllib.parse import urlparse
@@ -20,6 +22,8 @@ def require_internal_secret(x_orion_internal_secret: str | None = Header(default
 
 
 router = APIRouter(dependencies=[Depends(require_internal_secret)])
+logger = logging.getLogger("orion.postmortem")
+_BUCKET_RE = re.compile(r"[a-z0-9][a-z0-9.\-]{1,61}[a-z0-9]")
 
 _lock = threading.Lock()
 _cache: dict = {}          # (days, limit) -> (time, rows); the lake only changes when an incident closes
@@ -63,6 +67,9 @@ def postmortem_summary(days: int = Query(30, ge=1, le=365), limit: int = Query(1
     if hit and time.time() - hit[0] < _CACHE_SECONDS:
         return hit[1]
     bucket = os.getenv("S3_BUCKET", "telemetry-lakehouse")
+    if not _BUCKET_RE.fullmatch(bucket):
+        raise HTTPException(status_code=500, detail="lake is not configured correctly")
+    lake_glob = _q(f"s3://{bucket}/incidents/*/*.parquet")
     since = time.strftime("%Y-%m-%d", time.gmtime(time.time() - days * 86400))
     cur = _connection().cursor()
     try:
@@ -70,7 +77,7 @@ def postmortem_summary(days: int = Query(30, ge=1, le=365), limit: int = Query(1
             SELECT root_cause_service, COUNT(*) AS incident_count, AVG(confidence) AS avg_confidence
             FROM (
                 SELECT root_cause_service, confidence
-                FROM read_parquet('s3://{bucket}/incidents/*/*.parquet', hive_partitioning = true)
+                FROM read_parquet({lake_glob}, hive_partitioning = true)
                 WHERE dt >= ?
                 QUALIFY row_number() OVER (PARTITION BY incident_id ORDER BY created_at DESC) = 1
             )
@@ -80,8 +87,9 @@ def postmortem_summary(days: int = Query(30, ge=1, le=365), limit: int = Query(1
         """, [since, limit]).fetchall()
     except duckdb.IOException:
         return []                                        # lake is empty so far
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=f"lake query failed: {e}")
+    except Exception:
+        logger.exception("lake query failed")
+        raise HTTPException(status_code=502, detail="lake query failed")
     result = [{"root_cause_service": r[0], "incident_count": r[1], "avg_confidence": r[2]} for r in rows]
     if len(_cache) > 200:
         _cache.clear()

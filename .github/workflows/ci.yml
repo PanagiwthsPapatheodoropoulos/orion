@@ -2,7 +2,8 @@ name: ORION CI - Verification & Testing
 
 on:
   push: { branches: [develop] }   # main is verified by the CD workflow's `verify` job
-  pull_request: { branches: [main] }
+  pull_request: { branches: [main, develop] }
+  workflow_dispatch:
   workflow_call:
 
 concurrency:

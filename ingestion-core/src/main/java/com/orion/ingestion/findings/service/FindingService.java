@@ -201,6 +201,18 @@ public class FindingService {
         return toDto(load(id), true);
     }
 
+    /** Cheap owner lookup for authorization checks (no evidence parsing, no suggestions). */
+    public String serviceOf(Long id) {
+        return load(id).getService();
+    }
+
+    /** Keeps only the ids whose service is in the (lower-cased) allowed set. */
+    public List<Long> idsInServices(Collection<Long> ids, Set<String> allowedLower) {
+        return repo.findAllById(ids).stream()
+                .filter(f -> allowedLower.contains(f.getService().toLowerCase(Locale.ROOT)))
+                .map(FindingEntity::getId).toList();
+    }
+
     // actions
 
     @Transactional

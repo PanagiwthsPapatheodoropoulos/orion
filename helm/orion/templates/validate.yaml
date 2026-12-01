@@ -1,4 +1,19 @@
 {{- /* Renders nothing; only stops a deploy that would be unsafe. */ -}}
-{{- if and (not .Values.secrets.useExternalSecrets) (eq .Values.global.environment "production") (not .Values.secrets.adminBcryptHash) (not .Values.secrets.bootstrapToken) }}
+{{- if and (not .Values.secrets.useExternalSecrets) (eq .Values.global.environment "production") }}
+{{- if and (not .Values.secrets.adminBcryptHash) (not .Values.secrets.bootstrapToken) }}
 {{- fail "secrets.adminBcryptHash (or secrets.bootstrapToken) is required in production when secrets.useExternalSecrets=false: without it nobody can create the first administrator." }}
+{{- end }}
+{{- range $k := list "jwtSecret" "remediationSigningKey" "internalSharedSecret" }}
+{{- if lt (len (toString (index $.Values.secrets $k))) 32 }}
+{{- fail (printf "secrets.%s must be a random value of 32+ characters in production (or set secrets.useExternalSecrets=true)." $k) }}
+{{- end }}
+{{- end }}
+{{- range $k := list "redisPassword" "postgresPassword" }}
+{{- if lt (len (toString (index $.Values.secrets $k))) 16 }}
+{{- fail (printf "secrets.%s must be set (16+ characters) in production (or set secrets.useExternalSecrets=true)." $k) }}
+{{- end }}
+{{- end }}
+{{- if eq .Values.secrets.jwtSecret .Values.secrets.remediationSigningKey }}
+{{- fail "secrets.remediationSigningKey must differ from secrets.jwtSecret." }}
+{{- end }}
 {{- end }}

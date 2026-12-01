@@ -1,6 +1,7 @@
 package com.orion.ingestion.findings.controller;
 
 import com.orion.ingestion.audit.Auditable;
+import com.orion.ingestion.auth.ServiceAccess;
 import com.orion.ingestion.findings.dto.FindingDto;
 import com.orion.ingestion.findings.enums.FindingStatus;
 import com.orion.ingestion.findings.service.FindingService;
@@ -33,6 +34,7 @@ public class FindingController {
     private final FindingService service;
     private final FullReportService fullReport;
     private final ProjectService projectService;
+    private final ServiceAccess access;
 
     @Operation(summary = "List findings (default: OPEN). Suggestions are only included in the detail call.")
     @GetMapping
@@ -54,7 +56,7 @@ public class FindingController {
         Set<String> allowed = projectService.allowedServicesForCurrentUser();
         if (allowed != null) {
             if (allowed.isEmpty()) return Map.of("markdown", "# ORION open findings\n\nNo open findings for your projects.\n");
-            Object md = fullReport.build(false, 100_000, new ArrayList<>(allowed), false).get("markdown");
+            Object md = fullReport.build(false, 100_000, new ArrayList<>(allowed), false, true).get("markdown");
             return Map.of("markdown", String.valueOf(md));
         }
         return Map.of("markdown", service.report(limit));
@@ -74,7 +76,7 @@ public class FindingController {
             if (effective.isEmpty()) {
                 return Map.of("markdown", "# ORION full report\n\nNo findings.\n", "findings", 0, "truncated", false);
             }
-            return fullReport.build(closed, maxChars, effective, false);
+            return fullReport.build(closed, maxChars, effective, false, true);
         }
         return fullReport.build(closed, maxChars, services, prefix);
     }
@@ -104,6 +106,7 @@ public class FindingController {
     @PreAuthorize("hasAnyRole('ADMIN','OPERATOR')")
     @Auditable
     public FindingDto setStatus(@PathVariable Long id, @RequestBody Map<String, String> body, Principal principal) {
+        access.require(service.serviceOf(id));
         FindingStatus st = FindingStatus.valueOf(String.valueOf(body.getOrDefault("status", "")).trim().toUpperCase());
         if (!SETTABLE.contains(st)) throw new IllegalArgumentException("Status not allowed: " + st);
         FindingDto updated = service.setStatus(id, st, principal != null ? principal.getName() : "operator");
@@ -125,6 +128,9 @@ public class FindingController {
             if (!(o instanceof Number n)) throw new IllegalArgumentException("ids must be numbers");
             ids.add(n.longValue());
         }
+        Set<String> mine = access.allowed();
+        if (mine != null) ids = service.idsInServices(ids, mine);   // never close another tenant's findings
+        if (ids.isEmpty()) return Map.of("closed", 0);
         return Map.of("closed", service.resolveRuntime(ids, principal != null ? principal.getName() : "operator"));
     }
 
@@ -133,6 +139,7 @@ public class FindingController {
     @PreAuthorize("hasAnyRole('ADMIN','OPERATOR')")
     @Auditable
     public Map<String, Object> applyFix(@PathVariable Long id, @PathVariable String suggestionId, Principal principal) {
+        access.require(service.serviceOf(id));
         Map<String, Object> result = service.applyFix(id, suggestionId, principal != null ? principal.getName() : "operator");
         service.announce("fix");
         return result;

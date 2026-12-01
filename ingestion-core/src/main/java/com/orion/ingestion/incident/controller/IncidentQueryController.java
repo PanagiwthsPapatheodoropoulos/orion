@@ -1,6 +1,7 @@
 package com.orion.ingestion.incident.controller;
 
 import com.orion.ingestion.audit.Auditable;
+import com.orion.ingestion.auth.ServiceAccess;
 import com.orion.ingestion.incident.dto.ResolveIncidentResponse;
 import com.orion.ingestion.incident.enums.IncidentStatus;
 import io.swagger.v3.oas.annotations.Operation;
@@ -34,6 +35,7 @@ public class IncidentQueryController {
     private final DynamoDbClient dynamoDbClient;
     private final StringRedisTemplate redis;
     private final com.fasterxml.jackson.databind.ObjectMapper mapper;
+    private final ServiceAccess access;
 
     @Value("${orion.aws.incidents-table-name:ActiveIncidents}")
     private String tableName;
@@ -55,9 +57,13 @@ public class IncidentQueryController {
                 .expressionAttributeNames(Map.of("#s", "status"))
                 .expressionAttributeValues(Map.of(":s", AttributeValue.fromS(status.name())))
                 .scanIndexForward(false)
-                .limit(Math.max(1, Math.min(limit, maxPageSize)))
+                .limit(maxPageSize)   // the ownership filter runs after the query: fetch a full page, trim afterwards
                 .build());
-        return ResponseEntity.ok(res.items().stream().map(this::toPlainMap).collect(Collectors.toList()));
+        var allowed = access.allowed();
+        int cap = Math.max(1, Math.min(limit, maxPageSize));
+        return ResponseEntity.ok(res.items().stream()
+                .filter(i -> ServiceAccess.incidentVisible(i, allowed))
+                .limit(cap).map(this::toPlainMap).collect(Collectors.toList()));
     }
 
     @PostMapping("/{incidentId}/resolve")
@@ -66,6 +72,11 @@ public class IncidentQueryController {
     public ResponseEntity<?> resolve(@PathVariable String incidentId, Principal principal) {
         if (!incidentId.matches("[A-Za-z0-9_-]{1,64}")) {
             return ResponseEntity.badRequest().body(Map.of("error", "invalid incident id"));
+        }
+        var existing = dynamoDbClient.getItem(b -> b.tableName(tableName)
+                .key(Map.of("incident_id", AttributeValue.fromS(incidentId)))).item();
+        if (existing == null || existing.isEmpty() || !ServiceAccess.incidentVisible(existing, access.allowed())) {
+            return ResponseEntity.status(404).body(Map.of("error", "incident not found"));
         }
         try {
             dynamoDbClient.updateItem(b -> b.tableName(tableName)

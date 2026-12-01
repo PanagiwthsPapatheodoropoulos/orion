@@ -1,6 +1,7 @@
 package com.orion.ingestion.findings.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.orion.ingestion.auth.ServiceAccess;
 import com.orion.ingestion.config.ServiceThresholds;
 import com.orion.ingestion.findings.dto.FindingDto;
 import com.orion.ingestion.findings.dto.FixSuggestion;
@@ -41,6 +42,11 @@ public class FullReportService {
     @Value("${orion.aws.incidents-table-name:ActiveIncidents}") private String incidentsTable;
 
     public Map<String, Object> build(boolean closed, int maxChars, List<String> services, boolean prefix) {
+        return build(closed, maxChars, services, prefix, false);
+    }
+
+    /** restricted = a non-admin caller: topology, thresholds and incidents are cut to the given services. */
+    public Map<String, Object> build(boolean closed, int maxChars, List<String> services, boolean prefix, boolean restricted) {
         int budget = Math.max(10_000, Math.min(maxChars, 1_000_000));
         List<String> scope = services == null ? List.of()
                 : services.stream().map(s -> s.trim().toLowerCase(Locale.ROOT)).filter(s -> !s.isEmpty()).toList();
@@ -68,10 +74,11 @@ public class FullReportService {
         rows.forEach(f -> { bySeverity.merge(f.severity().name(), 1, Integer::sum); byType.merge(f.type().name(), 1, Integer::sum); });
         sb.append("## Summary\n\n- By severity: ").append(bySeverity).append("\n- By type: ").append(byType).append("\n\n");
 
+        Set<String> visible = restricted ? new HashSet<>(scope) : null;
         appendProjects(sb);
-        appendTopology(sb);
-        appendThresholds(sb);
-        appendIncidents(sb);
+        appendTopology(sb, visible);
+        appendThresholds(sb, visible);
+        appendIncidents(sb, visible);
 
         sb.append("## Findings (most urgent first)\n\n");
         boolean truncated = false;
@@ -135,7 +142,11 @@ public class FullReportService {
         sb.append('\n');
     }
 
-    private void appendTopology(StringBuilder sb) {
+    private static boolean seen(Set<String> visible, Object name) {
+        return visible == null || visible.contains(String.valueOf(name).toLowerCase(Locale.ROOT));
+    }
+
+    private void appendTopology(StringBuilder sb, Set<String> visible) {
         sb.append("## Live topology (last minutes)\n\n");
         try {
             Map<String, Object> t = topology.getLiveTopology();
@@ -143,7 +154,7 @@ public class FullReportService {
                 int i = 0;
                 for (Object o : edges) {
                     if (i++ >= 60) { sb.append("- ... more edges omitted\n"); break; }
-                    if (o instanceof Map<?, ?> e) {
+                    if (o instanceof Map<?, ?> e && seen(visible, e.get("source")) && seen(visible, e.get("target"))) {
                         sb.append(String.format(Locale.ROOT, "- %s -> %s: %s calls, %.1f%% errors, avg %.0f ms%n", e.get("source"), e.get("target"),
                                 e.get("callCount"), num(e.get("errorRate")) * 100, num(e.get("avgLatencyMs"))));
                     }
@@ -151,7 +162,7 @@ public class FullReportService {
             }
             if (t.get("serviceStats") instanceof Map<?, ?> stats) {
                 stats.forEach((k, v) -> {
-                    if (v instanceof Map<?, ?> m) {
+                    if (seen(visible, k) && v instanceof Map<?, ?> m) {
                         sb.append(String.format(Locale.ROOT, "- service %s: %s calls, %.1f%% errors, p99 <= %s ms%n", k, m.get("calls"),
                                 num(m.get("errorRate")) * 100, m.get("p99Ms")));
                     }
@@ -163,9 +174,10 @@ public class FullReportService {
         sb.append('\n');
     }
 
-    private void appendThresholds(StringBuilder sb) {
+    private void appendThresholds(StringBuilder sb, Set<String> visible) {
         sb.append("## Alert thresholds\n\n");
         for (Map.Entry<String, ServiceThresholds> e : thresholds.all().entrySet()) {
+            if (!"__default__".equals(e.getKey()) && !seen(visible, e.getKey())) continue;
             ServiceThresholds t = e.getValue();
             sb.append(String.format(Locale.ROOT, "- %s: error rate > %.1f%%, p99 > %.0f ms, window %d s%n", e.getKey(),
                     t.errorRateThreshold() * 100, t.p99LatencyThresholdMs(), t.windowSeconds()));
@@ -173,7 +185,7 @@ public class FullReportService {
         sb.append('\n');
     }
 
-    private void appendIncidents(StringBuilder sb) {
+    private void appendIncidents(StringBuilder sb, Set<String> visible) {
         sb.append("## Open incidents\n\n");
         int count = 0;
         try {
@@ -182,6 +194,7 @@ public class FullReportService {
                         .keyConditionExpression("#s = :s").expressionAttributeNames(Map.of("#s", "status"))
                         .expressionAttributeValues(Map.of(":s", AttributeValue.fromS(st))).scanIndexForward(false).limit(25).build());
                 for (Map<String, AttributeValue> item : res.items()) {
+                    if (!ServiceAccess.incidentVisible(item, visible)) continue;
                     count++;
                     sb.append("- ").append(str(item, "incident_id")).append(" [").append(st).append("] root cause ")
                             .append(str(item, "root_cause_service")).append(" (trigger ").append(str(item, "trigger_service"))
