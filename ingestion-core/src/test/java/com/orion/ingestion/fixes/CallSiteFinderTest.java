@@ -22,13 +22,13 @@ class CallSiteFinderTest {
 
     @Test
     void findsTheLoopThatIssuesTheQueriesNotTheCallersOrTests(@TempDir Path root) throws Exception {
-        write(root, "airflow/dags/wealthos_market_data_ingestion.py",
+        write(root, "airflow/dags/sample_market_data_ingestion.py",
                 "import requests\n\ndef execute_persist_market_data(**context):\n"
-                        + "    url = f\"{WEALTHOS_API_URL}/api/v1/dags/wealthos_market_data_ingestion/tasks/task_persist_market_data\"\n"
+                        + "    url = f\"{SAMPLE_API_URL}/api/v1/dags/sample_market_data_ingestion/tasks/task_persist_market_data\"\n"
                         + "    resp = requests.post(url, json={}, timeout=30)\n    return resp.json()\n");
         write(root, "fastapi/routers/dags.py",
                 "from fastapi import APIRouter\nrouter = APIRouter()\n\n\n"
-                        + "@router.post(\"/wealthos_market_data_ingestion/tasks/task_persist_market_data\")\n"
+                        + "@router.post(\"/sample_market_data_ingestion/tasks/task_persist_market_data\")\n"
                         + "def run_dag01_task5(request):\n"
                         + "    ctx = request.context or {}\n"
                         + "    MarketDataIngestionDAG.task_fetch_active_universe(ctx)\n"
@@ -55,7 +55,7 @@ class CallSiteFinderTest {
         write(root, "fastapi/models/asset.py",
                 "class Asset(Base):\n    __tablename__ = \"assets\"\n    id = Column(Integer, primary_key=True)\n");
         write(root, "fastapi/tests/test_dags_router.py",
-                "def test_it(client):\n    client.post(\"/api/v1/dags/wealthos_market_data_ingestion/tasks/task_persist_market_data\")\n");
+                "def test_it(client):\n    client.post(\"/api/v1/dags/sample_market_data_ingestion/tasks/task_persist_market_data\")\n");
 
         List<Path> files;
         try (Stream<Path> s = Files.walk(root)) { files = s.filter(Files::isRegularFile).toList(); }
@@ -65,11 +65,11 @@ class CallSiteFinderTest {
         ev.put("kind", "db");
         // exactly what an old finding holds: truncated, no FROM clause
         ev.put("signature", "DB sqlite: SELECT assets.id AS assets_id, assets.symbol AS assets_symbol, assets.name AS assets_name");
-        ev.put("route", "POST /api/v1/dags/wealthos_market_data_ingestion/tasks/task_persist_market_data");
+        ev.put("route", "POST /api/v1/dags/sample_market_data_ingestion/tasks/task_persist_market_data");
         ev.put("repeats", 47);
         ev.put("whereColumns", List.of("symbol"));
 
-        var found = CallSiteFinder.find(ix, "N_PLUS_ONE", ev, "wealthos-api");
+        var found = CallSiteFinder.find(ix, "N_PLUS_ONE", ev, "sample-api");
 
         assertThat(found).hasSize(2);   // the query site, then the handler: never the Airflow caller or the test
         var site = found.get(0);
@@ -159,7 +159,7 @@ class CallSiteFinderTest {
         ev.put("signature", "HTTP GET /api/v1/stock/recommendation");
         ev.put("repeats", 6);
 
-        var found = CallSiteFinder.find(ix, "N_PLUS_ONE", ev, "wealthos-api");
+        var found = CallSiteFinder.find(ix, "N_PLUS_ONE", ev, "sample-api");
 
         assertThat(found).noneSatisfy(m -> assertThat(m.file().getFileName().toString()).isEqualTo("market_data_feed.py"));
         assertThat(found).anySatisfy(m -> {

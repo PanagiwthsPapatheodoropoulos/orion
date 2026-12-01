@@ -27,20 +27,20 @@ class NPlusOneDetectorTest {
     }
 
     private static SpanView serverSpan(long endMs) {
-        return new SpanView("trace-1", "root", null, "wealthos-api", "python",
+        return new SpanView("trace-1", "root", null, "sample-api", "python",
                 "GET /api/assets/daily-briefing", 2, 0, endMs * MS, false, null,
                 Map.of("http.request.method", "GET", "http.route", "/api/assets/daily-briefing"), List.of());
     }
 
     private static SpanView httpChild(int i, long startMs, long endMs) {
-        return new SpanView("trace-1", "http-" + i, "root", "wealthos-api", "python",
+        return new SpanView("trace-1", "http-" + i, "root", "sample-api", "python",
                 "HTTP GET", 3, startMs * MS, endMs * MS, false, "finnhub.io",
                 Map.of("http.request.method", "GET", "url.full", "https://finnhub.io/api/v1/stock/recommendation?symbol=S" + i),
                 List.of());
     }
 
     private static SpanView dbChild(int i, long startMs, long endMs) {
-        return new SpanView("trace-1", "db-" + i, "root", "wealthos-api", "python",
+        return new SpanView("trace-1", "db-" + i, "root", "sample-api", "python",
                 "SELECT", 3, startMs * MS, endMs * MS, false, "postgres",
                 Map.of("db.system", "postgresql", "db.statement", "SELECT * FROM assets WHERE symbol = 'SYM" + i + "'"),
                 List.of());

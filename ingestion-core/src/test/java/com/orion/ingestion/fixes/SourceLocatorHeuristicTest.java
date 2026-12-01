@@ -11,7 +11,7 @@ class SourceLocatorHeuristicTest {
     @Test
     void docstringsAndCommentsAreNotCode() {
         List<String> py = List.of(
-                "\"\"\"WealthOS Apache Airflow Pipeline: loads workload data",
+                "\"\"\"Sample Apache Airflow Pipeline: loads workload data",
                 "more prose about the workload",
                 "\"\"\"",
                 "import os",
